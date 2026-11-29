@@ -144,28 +144,32 @@ pub async fn create_page(
     headers: HeaderMap,
     Json(payload): Json<SavePagePayload>,
 ) -> AppResult {
-    if current_user(&state, &headers).await?.is_none() {
+    let Some(user) = current_user(&state, &headers).await? else {
         return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per creare pagine.").into_response());
-    }
+    };
     let path = normalize_page_path(&payload.path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
     let title = page_title_from_path(&path);
 
+    // The page and its first revision must be committed together.
+    let mut tx = state.database.begin().await?;
     let result = sqlx::query(
-    "INSERT INTO pages (path, title, markdown) VALUES (?, ?, ?)",
+        "INSERT INTO pages (path, title, markdown) VALUES (?, ?, ?)",
     )
     .bind(&path)
     .bind(&title)
     .bind(&payload.markdown)
-    .execute(&state.database)
+    .execute(&mut *tx)
     .await;
 
     match result {
-        Ok(_) => Ok(Json(SavePageResponse {
-            redirect_url: format!("/{path}"),
-        })
-        .into_response()),
+        Ok(result) => {
+            append_revision(&mut tx, result.last_insert_rowid(), user.id).await?;
+            tx.commit().await?;
+            Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())
+        }
+
         Err(error) => {
             if is_unique_constraint_error(&error) {
                 return Err(AppError::Conflict(format!(
@@ -230,64 +234,72 @@ pub async fn update_page(
     headers: HeaderMap,
     Json(payload): Json<SavePagePayload>,
 ) -> AppResult {
-    if current_user(&state, &headers).await?.is_none() {
+    let Some(user) = current_user(&state, &headers).await? else {
         return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per modificare pagine.").into_response());
-    }
+    };
     let path = normalize_page_path(&raw_path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
-
-    let user = current_user(&state, &headers).await?.expect("Authentication checked above");
     let protected_editor = can_edit_protected(user.role);
-    let page_protection = sqlx::query_scalar::<_, i64>(
-        "SELECT is_protected FROM pages WHERE path = ?",
-    )
-    .bind(&path)
-    .fetch_optional(&state.database)
-    .await?;
+    let mut tx = state.database.begin().await?;
 
-    let Some(is_protected) = page_protection else {
-        return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
-    };
-    if is_protected != 0 && !protected_editor {
-        return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
-    }
-
-
-    let result = sqlx::query(
-    r#"
-    UPDATE pages
-    SET markdown = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE path = ? AND (is_protected = 0 OR ? = 1)
-    "#,
+    // Start with a write statement: SQLite serializes writers. The permission
+    // and content checks happen against the same row that is being updated.
+    let changed_id = sqlx::query_scalar::<_, i64>(
+        "UPDATE pages SET markdown = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE path = ? AND (is_protected = 0 OR ? = 1) AND markdown <> ?
+         RETURNING id",
     )
     .bind(&payload.markdown)
     .bind(&path)
     .bind(protected_editor)
-    .execute(&state.database)
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))?;
+    .bind(&payload.markdown)
+    .fetch_optional(&mut *tx)
+    .await?;
 
-    if result.rows_affected() == 0 {
-        // The page might have been protected after the initial permission check.
-        let still_exists = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM pages WHERE path = ?",
+    if let Some(page_id) = changed_id {
+        append_revision(&mut tx, page_id, user.id).await?;
+    } else {
+        // No updated row can mean missing page, denied permission, or no change.
+        let protection = sqlx::query_scalar::<_, i64>(
+            "SELECT is_protected FROM pages WHERE path = ?",
         )
         .bind(&path)
-        .fetch_optional(&state.database)
+        .fetch_optional(&mut *tx)
         .await?;
-        if still_exists.is_some() {
-            return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
+        match protection {
+            None => return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path))),
+            Some(value) if value != 0 && !protected_editor => {
+                return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
+            }
+            Some(_) => {} // Identical content: keep the revision and timestamp unchanged.
         }
-        return Err(AppError::NotFound(format!(
-            "La pagina /{} non esiste.",
-            path
-        )));
     }
+    tx.commit().await?;
 
     Ok(Json(SavePageResponse {
         redirect_url: format!("/{path}"),
     })
     .into_response())
+}
+
+/// Copies the current page into its next numbered revision inside the caller's transaction.
+async fn append_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    page_id: i64,
+    author_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO page_revisions (page_id, revision_number, title, markdown, author_id, created_at)
+         SELECT id, (SELECT COALESCE(MAX(revision_number), 0) + 1
+                     FROM page_revisions WHERE page_id = pages.id),
+                title, markdown, ?, updated_at
+         FROM pages WHERE id = ?",
+    )
+    .bind(author_id)
+    .bind(page_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Detects duplicate page paths reported by SQLite.
