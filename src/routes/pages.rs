@@ -11,7 +11,6 @@ use tera::Context;
 use crate::app_state::AppState;
 use crate::routes::auth::{current_user, UserRole};
 use crate::error::AppError;
-use crate::html_sanitizer::sanitize_page_html;
 use crate::markdown::render_markdown;
 use crate::page_path::{normalize_page_path, page_title_from_path};
 
@@ -24,8 +23,6 @@ pub type AppResult = Result<Response, AppError>;
 pub struct SavePagePayload {
     pub path: String,
     pub markdown: String,
-    pub html: String,
-    pub toc_html: String,
 }
 
 #[derive(Serialize)]
@@ -139,16 +136,13 @@ pub async fn create_page(
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
     let title = page_title_from_path(&path);
-    let safe_html = sanitize_page_html(&payload.html)?;
 
     let result = sqlx::query(
-    "INSERT INTO pages (path, title, markdown, html, toc_html) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO pages (path, title, markdown) VALUES (?, ?, ?)",
     )
     .bind(&path)
     .bind(&title)
     .bind(&payload.markdown)
-    .bind(&safe_html)
-    .bind(&payload.toc_html)
     .execute(&state.database)
     .await;
 
@@ -243,18 +237,15 @@ pub async fn update_page(
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
 
-    let safe_html = sanitize_page_html(&payload.html)?;
 
     let result = sqlx::query(
     r#"
     UPDATE pages
-    SET markdown = ?, html = ?, toc_html = ?, updated_at = CURRENT_TIMESTAMP
+    SET markdown = ?, updated_at = CURRENT_TIMESTAMP
     WHERE path = ? AND (is_protected = 0 OR ? = 1)
     "#,
     )
     .bind(&payload.markdown)
-    .bind(&safe_html)
-    .bind(&payload.toc_html)
     .bind(&path)
     .bind(protected_editor)
     .execute(&state.database)
