@@ -18,7 +18,8 @@ pub const HOME_PAGE_PATH: &str = "Documentazione";
 
 pub type AppResult = Result<Response, AppError>;
 
-/// JSON submitted by the editor. Page protection is server-controlled.
+/// JSON submitted by the editor: only the path and original Markdown.
+/// Rendered HTML and page protection are server-controlled.
 #[derive(Deserialize)]
 pub struct SavePagePayload {
     pub path: String,
@@ -49,7 +50,7 @@ pub async fn view_home(
     State(state): State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
 ) -> AppResult {
-    view_page_by_path(&state, HOME_PAGE_PATH, &headers).await
+    view_page_by_path(&state, HOME_PAGE_PATH, &headers, false).await
 }
 
 /// Resolves and renders a wiki page by path.
@@ -61,14 +62,26 @@ pub async fn view_page(
     let path = normalize_page_path(&raw_path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
-    view_page_by_path(&state, &path, &headers).await
+    view_page_by_path(&state, &path, &headers, false).await
 }
 
-/// Loads the page and computes its available actions.
+/// Shows the original Markdown without interpreting it as HTML.
+pub async fn view_source(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path)
+        .map_err(|error| AppError::BadRequest(error.to_string()))?;
+    view_page_by_path(&state, &path, &headers, true).await
+}
+
+/// Both views share page lookup, navigation and permission checks.
 async fn view_page_by_path(
     state: &AppState,
     path: &str,
     headers: &HeaderMap,
+    show_source: bool,
 ) -> AppResult {
     let page = sqlx::query_as::<_, PageRow>(
         "SELECT title, markdown, is_protected FROM pages WHERE path = ?",
@@ -85,14 +98,16 @@ async fn view_page_by_path(
         )));
     };
 
-    // Render from the authoritative Markdown, not the legacy stored HTML.
-    let rendered = render_markdown(&page.markdown)?;
-    let mut context = page_view_context(
-        path,
-        &page.title,
-        &rendered.html,
-        &rendered.toc_html,
-    );
+    // Source view bypasses the parser: Tera escapes the original text.
+    let mut context = if show_source {
+        let mut context = page_view_context(path, &page.title, "", "");
+        context.insert("markdown", &page.markdown);
+        context
+    } else {
+        let rendered = render_markdown(&page.markdown)?;
+        page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
+    };
+    context.insert("show_source", &show_source);
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
     let allowed = user.as_ref().is_some_and(|u| page.is_protected == 0 || can_edit_protected(u.role));
@@ -100,7 +115,7 @@ async fn view_page_by_path(
     context.insert("can_edit_page", &allowed);
     context.insert("is_protected", &(page.is_protected != 0));
 
-    render_template(&state.tera, "page_view.html", context)
+    render_template(&state.tera, if show_source { "page_source.html" } else { "page_view.html" }, context)
 }
 
 /// Shows the creation editor to authenticated users.
@@ -319,6 +334,8 @@ fn page_view_context(
     context.insert("breadcrumb", &breadcrumb);
     context.insert("content_html", &content_html);
     context.insert("toc_html", &toc_html);
+    context.insert("source_url", &format!("/~sorgente/{path}"));
+    context.insert("page_url", &format!("/{path}"));
     context.insert("edit_url", &format!("/~modifica/{path}"));
 
     context

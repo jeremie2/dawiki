@@ -8,6 +8,7 @@ following functions into doc/js_into_editor.md
 const markdownInput = document.getElementById('markdown-input');
 const preview = document.getElementById('preview');
 
+// Preview stays in the browser; the server renders published pages independently.
 function updatePreview() {
     preview.innerHTML = marked.parse(markdownInput.value);
 
@@ -344,6 +345,7 @@ async function savePage() {
         return;
     }
 
+    // Persist the original Markdown, never the generated preview HTML.
     const payload = {
         path: pagePath,
         markdown: markdownInput.value

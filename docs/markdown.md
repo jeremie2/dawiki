@@ -6,7 +6,7 @@ Documentazione di `src/markdown.rs` — prima implementazione, 27 novembre 2026.
 
 Il Markdown è la fonte autorevole della pagina. L'editor JavaScript continua a produrre l'anteprima locale; il server, invece, genera autonomamente HTML e indice a partire dal Markdown grezzo. Non deve fidarsi dell'HTML del browser.
 
-In questa fase il modulo è indipendente dalle route: non legge né scrive SQLite. Le colonne `html` e `toc_html` esistono ancora nel database e verranno eliminate in una fase successiva. Un'eventuale cache HTML della revisione corrente sarà valutata con misurazioni; le revisioni storiche saranno renderizzate su richiesta.
+Il modulo non legge né scrive SQLite: le route lo chiamano durante la visualizzazione. Le colonne `html` e `toc_html` sono state eliminate; entrambi i risultati sono temporanei. Una cache sarà valutata con misurazioni.
 
 ## 2. Interfaccia pubblica
 
@@ -63,7 +63,36 @@ La funzione restituisce `Option<WikiTag<'_>>`: `Some` indica un tag riconosciuto
 
 Esempio: `[UBU 24.04 26.04]` diventa `Some(WikiTag::Ubuntu("24.04 26.04"))`.
 
-La funzione da sola non conosce il contesto Markdown: è `render_at()` a chiamarla soltanto all'inizio di un paragrafo. Un tag in un blocco di codice o in una frase non viene quindi sostituito.
+La funzione da sola non conosce il contesto Markdown: è `render_at()` a chiamare `wiki_tags()` soltanto all'inizio di un paragrafo. Un tag in un blocco di codice o in una frase non viene quindi sostituito.
+
+### Tag consecutivi: `wiki_tags()`
+
+CommonMark raggruppa righe consecutive in un unico paragrafo. Per esempio:
+
+```text
+[IND]
+[FORUM https://forum.ubuntu-it.org/]
+[UBU 26.04]
+```
+
+Non sono tre eventi di inizio paragrafo. Il parser usa l'intervallo di byte originale per recuperare le tre righe, prima che i ritorni a capo diventino spazi nella vista HTML.
+
+```rust
+fn wiki_tags(source: &str) -> Option<Vec<WikiTag<'_>>> {
+    source.trim().lines().map(wiki_tag).collect()
+}
+```
+
+`lines()` separa le righe; `map(wiki_tag)` produce un `Option` per ciascuna. `collect()` raccoglie i valori in un vettore solo se sono tutti `Some`:
+
+```text
+Some(Index(1)), Some(Forum(url)), Some(Ubuntu(versioni))
+    -> Some([Index(1), Forum(url), Ubuntu(versioni)])
+Some(Index(1)), None
+    -> None
+```
+
+Una riga di prosa nello stesso paragrafo impedisce quindi la sostituzione dell'intero gruppo. L'ordine consigliato è IND, FORUM, UBU, ma non è imposto dal parser.
 
 ## 5. La data: `Month` e `current_month()`
 
@@ -155,7 +184,7 @@ L'indice deve essere disponibile prima di renderizzare il tag, che può trovarsi
 
 Il ciclo `while` usa un indice `i` per poter saltare interi paragrafi. Quando incontra un tag valido, costruisce il riquadro HTML corrispondente e lo inserisce come `Event::Html`. Poi avanza fino alla fine del paragrafo, evitando che il testo originale venga renderizzato una seconda volta. `continue` riprende il ciclo dall'evento successivo.
 
-I tre flag `inserted_index`, `inserted_ubuntu` e `inserted_forum` limitano le sostituzioni a una per tipo. I tag successivi non sostituiti rimangono nel flusso Markdown. L'indice viene inserito solo per il tag di profondità massima e se non è vuoto, dentro `details.toc-container.mobile-only-toc`.
+I tre flag `inserted_index`, `inserted_ubuntu` e `inserted_forum` limitano le sostituzioni a una per tipo. Se il gruppo produce almeno un riquadro, l’intero paragrafo viene consumato; altrimenti rimane nel flusso Markdown. L'indice viene inserito solo per il tag di profondità massima e se non è vuoto, dentro `details.toc-container.mobile-only-toc`.
 
 Per ogni intestazione inclusa nell'indice si ricostruisce l'evento `Start(Tag::Heading)` conservando livello, classi e attributi, ma assegnando `heading-paragraph-N` come ID. Il contatore viene azzerato prima di questo passaggio, così coincide con quello dell'indice. Gli altri eventi vengono copiati con `clone()`.
 
@@ -184,6 +213,7 @@ Il modulo `tests` è compilato solo con `#[cfg(test)]`. La funzione ausiliaria `
 | `code_is_not_a_tag` | Nessun indice o riquadro generato dal codice |
 | `ubuntu_statuses` | Le quattro classi di stato con data fissa |
 | `forum_link` | Presenza del riquadro per un URL valido |
+| `consecutive_wiki_tags` | Tre tag nello stesso paragrafo |
 | `unsafe_html` | Assenza del tag script nell'output |
 | `escaped_heading` | Assenza del tag script nell'indice |
 
@@ -199,7 +229,7 @@ I test sono stati superati nel collaudo locale dell'autore del progetto. Sono ve
 - Confrontare anteprima JavaScript e rendering Rust su un insieme comune di documenti, inclusi tag ripetuti, link, titoli formattati, livelli saltati e paragrafi annidati.
 - Rivedere validazione e calendario delle versioni Ubuntu, URL del forum e stabilità degli anchor.
 - Verificare che la sanificazione preservi tutti gli elementi e attributi necessari, inclusi quelli delle estensioni Markdown.
-- Collegare il modulo alle route; eliminare HTML e TOC dal payload di salvataggio e poi dal database con una nuova migrazione.
+- Il collegamento alle route e la rimozione delle colonne sono completati: vedere [Flusso delle pagine](pagine.md).
 - Misurare parsing e sanificazione prima di introdurre una cache. Se si memorizzerà HTML, considerare anche l'invalidazione al cambio del parser e al cambio dello stato di supporto Ubuntu, che può avvenire senza modifiche alla pagina.
 
 La separazione tra rendering, persistenza e interfaccia consente di affrontare questi interventi senza riscrivere il parser da zero.

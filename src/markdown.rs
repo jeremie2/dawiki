@@ -40,7 +40,7 @@ fn escape(value: &str) -> String {
 #[derive(Clone, Copy)]
 enum WikiTag<'a> { Index(u8), Ubuntu(&'a str), Forum(&'a str) }
 
-// Recognize only standalone Markdown paragraphs, never code or inline prose.
+// Recognize one standalone tag line. The caller checks the Markdown context.
 fn wiki_tag(source: &str) -> Option<WikiTag<'_>> {
     let s = source.trim();
     match s {
@@ -59,6 +59,7 @@ fn wiki_tag(source: &str) -> Option<WikiTag<'_>> {
 }
 
 // Consecutive standalone tag lines form a single CommonMark paragraph.
+// Collecting Option values returns None if any line is not a wiki tag.
 fn wiki_tags(source: &str) -> Option<Vec<WikiTag<'_>>> {
     source.trim().lines().map(wiki_tag).collect()
 }
@@ -137,6 +138,7 @@ fn toc(headings: &[Heading]) -> String {
 fn render_at(markdown: &str, now: Month) -> Result<RenderedMarkdown, AppError> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let events: Vec<_> = Parser::new_ext(markdown, options).into_offset_iter().collect();
+    // Inspect original source ranges, before soft breaks become HTML whitespace.
     let max_level = events.iter().filter_map(|(event, range)| {
         if matches!(event, Event::Start(Tag::Paragraph)) {
             wiki_tags(&markdown[range.clone()])

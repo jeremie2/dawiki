@@ -1,0 +1,32 @@
+# Flusso delle pagine
+
+## Due percorsi, una sola sorgente
+
+Il Markdown è il dato persistente. L'anteprima JavaScript non viene salvata.
+
+```text
+Editor -> marked + tag speciali + DOMPurify -> anteprima locale
+       -> JSON { path, markdown } -> Axum -> SQLite
+SQLite -> render_markdown() -> HTML + indice -> Tera -> pagina
+       -> escaping Tera -> sorgente letterale
+```
+
+`savePage()` invia il percorso e il testo. `SavePagePayload` deserializza questi campi. Le route verificano autenticazione e, in modifica, protezione della pagina. Il titolo della nuova pagina deriva dall'ultimo segmento del percorso. I parametri SQL sono associati con `.bind()`, non concatenati alla query.
+
+## Lettura e rendering
+
+`view_page_by_path()` recupera titolo, Markdown e protezione. `render_markdown()` restituisce due stringhe temporanee (`html` e `toc_html`). `page_view_context()` costruisce i dati per Tera, inclusi i breadcrumb; il contesto di navigazione dipende dalla sessione. Il template usa `safe` soltanto per i risultati HTML già sanificati dal parser.
+
+## Sorgente Markdown
+
+`GET /~sorgente/Hardware/Video` usa la stessa ricerca della pagina pubblicata, senza invocare il parser. Il parametro `show_source` seleziona il template. `page_source.html` è un template autonomo, senza intestazione, menu o breadcrumb. Il collegamento nel menu Azioni apre una nuova scheda (`target="_blank"` e `rel="noopener"`). Il testo è contenuto in `pre`, con carattere monospaziato e colori ereditati da `wiki.css`. Le righe lunghe vanno a capo solo visivamente; il sorgente resta invariato e può essere selezionato con Ctrl+A. Tera applica l'escaping automatico ai template `.html`: per esempio `<img>` diventa `&lt;img&gt;` nella risposta e appare come testo nel browser. Non usare `safe` su `markdown`. La vista è pubblica come la pagina normale; la protezione attuale limita le modifiche, non la lettura. Eventuali future ACL di lettura dovranno valere per entrambe le viste.
+
+## Migrazione e compilazione
+
+La migrazione `20261129150000_remove_stored_html.sql` elimina le colonne derivate `html` e `toc_html`. Non modifica le migrazioni già applicate. Prima di applicare una migrazione distruttiva conviene fare un backup SQLite.
+
+`sqlx::migrate!()` incorpora le migrazioni nella compilazione. `build.rs` segnala a Cargo di osservare la directory `migrations`. Se un file copiato da uno ZIP conserva una data vecchia e Cargo non ricompila, `touch` sul sorgente aggiornato può risolvere il problema senza eliminare le dipendenze compilate.
+
+## Limiti attuali
+
+La sanificazione dell'anteprima e quella server usano librerie diverse: la parità non è garantita per ogni input. Non esiste ancora uno storico delle revisioni, una gestione degli allegati o una cache HTML. L'eventuale cache dovrà considerare anche il cambio di stato del supporto Ubuntu nel tempo.

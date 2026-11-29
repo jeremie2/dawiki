@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" sizes="155x155" href="/static/favicon.png">
+    <title>Sorgente Markdown - {{ title }} - DaWiki</title>
+    <link rel="stylesheet" href="/static/css/wiki.css">
+    <style>
+        body { margin: 12px; }
+        @media (prefers-color-scheme: dark) {
+            body { background-color: #1d1e29; }
+        }
+        pre {
+            font: 16px/1.5 monospace;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            color: inherit;
+            background: transparent;
+            border: none;
+            box-shadow: none;
+        }
+    </style>
+</head>
+<body>{# Keep automatic escaping: Markdown may contain arbitrary HTML. #}<pre>
+{{ markdown }}</pre></body>
+</html>

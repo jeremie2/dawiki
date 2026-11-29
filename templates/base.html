@@ -49,6 +49,9 @@
                     {% if is_protected %}
                         <span class="protected-label">Pagina protetta</span>
                     {% endif %}
+                    {% if page_actions_visible %}
+                        <a href="{{ source_url }}" target="_blank" rel="noopener">Mostra sorgente Markdown</a>
+                    {% endif %}
                     {% if can_edit_page %}
                         <a href="{{ edit_url }}">Modifica</a>
                     {% elif not authenticated %}

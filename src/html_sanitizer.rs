@@ -2,6 +2,8 @@ use ammonia::Builder;
 
 use crate::error::AppError;
 
+/// Apply the HTML allowlist after rendering, including custom wiki fragments.
+/// This is not used for literal source display, which requires HTML escaping.
 pub fn sanitize_page_html(unsafe_html: &str) -> Result<String, AppError> {
     let mut cleaner = Builder::default();
 
