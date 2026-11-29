@@ -1,6 +1,7 @@
-mod app_state;
+ mod app_state;
 mod error;
 mod html_sanitizer;
+mod markdown;
 mod page_path;
 mod routes;
 
