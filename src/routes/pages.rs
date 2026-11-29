@@ -12,6 +12,7 @@ use crate::app_state::AppState;
 use crate::routes::auth::{current_user, UserRole};
 use crate::error::AppError;
 use crate::html_sanitizer::sanitize_page_html;
+use crate::markdown::render_markdown;
 use crate::page_path::{normalize_page_path, page_title_from_path};
 
 pub const HOME_PAGE_PATH: &str = "Documentazione";
@@ -36,8 +37,7 @@ pub struct SavePageResponse {
 #[derive(sqlx::FromRow)]
 pub struct PageRow {
     pub title: String,
-    pub html: String,
-    pub toc_html: String,
+    pub markdown: String,
     pub is_protected: i64,
 }
 
@@ -74,7 +74,7 @@ async fn view_page_by_path(
     headers: &HeaderMap,
 ) -> AppResult {
     let page = sqlx::query_as::<_, PageRow>(
-        "SELECT title, html, toc_html, is_protected FROM pages WHERE path = ?",
+        "SELECT title, markdown, is_protected FROM pages WHERE path = ?",
     )
     .bind(path)
     .fetch_optional(&state.database)
@@ -88,11 +88,13 @@ async fn view_page_by_path(
         )));
     };
 
+    // Render from the authoritative Markdown, not the legacy stored HTML.
+    let rendered = render_markdown(&page.markdown)?;
     let mut context = page_view_context(
         path,
         &page.title,
-        &page.html,
-        &page.toc_html,
+        &rendered.html,
+        &rendered.toc_html,
     );
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());

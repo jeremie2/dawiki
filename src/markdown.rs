@@ -58,6 +58,11 @@ fn wiki_tag(source: &str) -> Option<WikiTag<'_>> {
     else { None }
 }
 
+// Consecutive standalone tag lines form a single CommonMark paragraph.
+fn wiki_tags(source: &str) -> Option<Vec<WikiTag<'_>>> {
+    source.trim().lines().map(wiki_tag).collect()
+}
+
 fn ubuntu_box(value: &str, now: Month) -> String {
     let mut versions: Vec<_> = value.split_whitespace().collect();
     versions.sort_unstable();
@@ -134,9 +139,11 @@ fn render_at(markdown: &str, now: Month) -> Result<RenderedMarkdown, AppError> {
     let events: Vec<_> = Parser::new_ext(markdown, options).into_offset_iter().collect();
     let max_level = events.iter().filter_map(|(event, range)| {
         if matches!(event, Event::Start(Tag::Paragraph)) {
-            if let Some(WikiTag::Index(level)) = wiki_tag(&markdown[range.clone()]) { return Some(level); }
-        }
-        None
+            wiki_tags(&markdown[range.clone()])
+        } else { None }
+    }).flatten().filter_map(|tag| match tag {
+        WikiTag::Index(level) => Some(level),
+        _ => None,
     }).max().unwrap_or(0);
     let mut headings = Vec::new();
     let mut output = Vec::new();
@@ -167,21 +174,33 @@ fn render_at(markdown: &str, now: Month) -> Result<RenderedMarkdown, AppError> {
     while i < events.len() {
         let (event, range) = &events[i];
         if matches!(event, Event::Start(Tag::Paragraph)) {
-            let replacement = match wiki_tag(&markdown[range.clone()]) {
-                Some(WikiTag::Index(level)) if level == max_level && !inserted_index && !toc_html.is_empty() => {
-                    inserted_index = true;
-                    Some(format!(r#"<details class="toc-container mobile-only-toc"><summary><strong>Indice</strong></summary>{toc_html}</details>"#))
+            if let Some(tags) = wiki_tags(&markdown[range.clone()]) {
+                let mut replacement = String::new();
+                for tag in tags {
+                    match tag {
+                        WikiTag::Index(level) if level == max_level && !inserted_index && !toc_html.is_empty() => {
+                            inserted_index = true;
+                            replacement.push_str(&format!(r#"<details class="toc-container mobile-only-toc"><summary><strong>Indice</strong></summary>{toc_html}</details>"#));
+                        }
+                        WikiTag::Ubuntu(value) if !inserted_ubuntu => {
+                            inserted_ubuntu = true;
+                            replacement.push_str(&ubuntu_box(value, now));
+                        }
+                        WikiTag::Forum(value) if !inserted_forum => {
+                            inserted_forum = true;
+                            replacement.push_str(&forum_box(value));
+                        }
+                        _ => {}
+                    }
+                    if !replacement.is_empty() { replacement.push('\n'); }
                 }
-                Some(WikiTag::Ubuntu(value)) if !inserted_ubuntu => { inserted_ubuntu = true; Some(ubuntu_box(value, now)) }
-                Some(WikiTag::Forum(value)) if !inserted_forum => { inserted_forum = true; Some(forum_box(value)) }
-                _ => None,
-            };
-            if let Some(replacement) = replacement {
+                if !replacement.is_empty() {
                 output.push(Event::Html(replacement.into()));
                 i += 1;
                 while i < events.len() && !matches!(&events[i].0, Event::End(TagEnd::Paragraph)) { i += 1; }
                 i += 1;
                 continue;
+                }
             }
         }
         if let Event::Start(Tag::Heading { level, classes, attrs, .. }) = event {
@@ -222,6 +241,13 @@ mod tests {
         }
     }
     #[test] fn forum_link() { assert!(render("[FORUM https://forum.ubuntu-it.org/]").html.contains("link-forum-box")); }
+    #[test] fn consecutive_wiki_tags() {
+        let r = render("[FORUM https://forum.ubuntu-it.org/]\n[UBU 24.04]\n[IND-2]\n\n# Uno\n\n## Due");
+        assert!(r.html.contains("link-forum-box"));
+        assert!(r.html.contains("alert-active"));
+        assert!(r.html.contains("<details"));
+        assert!(r.toc_html.contains("Due"));
+    }
     #[test] fn unsafe_html() { assert!(!render("<script>alert(1)</script>").html.contains("<script")); }
     #[test] fn escaped_heading() { assert!(!render("[IND]\n\n# &lt;script&gt;").toc_html.contains("<script")); }
 }
