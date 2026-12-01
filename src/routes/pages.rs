@@ -76,6 +76,58 @@ pub async fn view_source(
     view_page_by_path(&state, &path, &headers, true).await
 }
 
+/// Metadata needed by the history table; Markdown is not loaded here.
+#[derive(sqlx::FromRow, Serialize)]
+struct RevisionSummary {
+    revision_number: i64,
+    author: Option<String>,
+    created_at: String,
+}
+
+/// Lists revisions of a public page, newest first.
+pub async fn view_history(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path)
+        .map_err(|error| AppError::BadRequest(error.to_string()))?;
+
+    let page = sqlx::query_as::<_, (i64, String, i64)>(
+        "SELECT id, title, is_protected FROM pages WHERE path = ?",
+    )
+    .bind(&path)
+    .fetch_optional(&state.database)
+    .await?;
+    let Some((page_id, title, is_protected)) = page else {
+        return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
+    };
+
+    // LEFT JOIN keeps revisions whose original author is unknown or deleted.
+    let revisions = sqlx::query_as::<_, RevisionSummary>(
+        "SELECT r.revision_number, u.nickname AS author, r.created_at
+         FROM page_revisions r
+         LEFT JOIN users u ON u.id = r.author_id
+         WHERE r.page_id = ?
+         ORDER BY r.revision_number DESC",
+    )
+    .bind(page_id)
+    .fetch_all(&state.database)
+    .await?;
+
+    let mut context = page_view_context(&path, &title, "", "");
+    let user = current_user(&state, &headers).await?;
+    insert_navigation_context(&mut context, user.as_ref());
+    context.insert("page_actions_visible", &true);
+    context.insert("show_history", &true);
+    context.insert("is_protected", &(is_protected != 0));
+    context.insert("can_edit_page", &user.as_ref().is_some_and(|u| {
+        is_protected == 0 || can_edit_protected(u.role)
+    }));
+    context.insert("revisions", &revisions);
+    render_template(&state.tera, "page_history.html", context)
+}
+
 /// Both views share page lookup, navigation and permission checks.
 async fn view_page_by_path(
     state: &AppState,
@@ -346,6 +398,7 @@ fn page_view_context(
     context.insert("breadcrumb", &breadcrumb);
     context.insert("content_html", &content_html);
     context.insert("toc_html", &toc_html);
+    context.insert("history_url", &format!("/~storico/{path}"));
     context.insert("source_url", &format!("/~sorgente/{path}"));
     context.insert("page_url", &format!("/{path}"));
     context.insert("edit_url", &format!("/~modifica/{path}"));

@@ -50,7 +50,12 @@
                         <span class="protected-label">Pagina protetta</span>
                     {% endif %}
                     {% if page_actions_visible %}
-                        <a href="{{ source_url }}" target="_blank" rel="noopener">Mostra sorgente Markdown</a>
+                        {% if show_history %}
+                            <a href="{{ page_url }}">Visualizza pagina</a>
+                        {% else %}
+                            <a href="{{ history_url }}">Revisioni</a>
+                        {% endif %}
+                        <a href="{{ source_url }}" target="_blank" rel="noopener">Mostra sorgente</a>
                     {% endif %}
                     {% if can_edit_page %}
                         <a href="{{ edit_url }}">Modifica</a>

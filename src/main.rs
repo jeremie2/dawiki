@@ -51,6 +51,7 @@ async fn main() {
         .route("/~nuova", post(routes::pages::create_page))
         .route("/~modifica/{*path}", get(routes::pages::show_edit_form))
         .route("/~modifica/{*path}", post(routes::pages::update_page))
+        .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
         .route("/{*path}", get(routes::pages::view_page))
         .nest_service("/static", static_files)

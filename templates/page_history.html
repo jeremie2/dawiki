@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Storico - {{ title }} - DaWiki{% endblock %}
+{% block page_title %}Storico: {{ title }}{% endblock %}
+
+{% block breadcrumb %}
+    {% for item in breadcrumb %}
+        <a href="{{ item.href }}">{{ item.label }}</a>
+        {% if not loop.last %}/{% endif %}
+    {% endfor %}
+{% endblock %}
+
+{% block content %}
+<article class="wiki-content">
+    <p><a href="{{ page_url }}">Torna alla pagina</a></p>
+    {% if revisions | length > 0 %}
+        <table>
+            <thead>
+                <tr><th>Revisione</th><th>Data (UTC)</th><th>Autore</th></tr>
+            </thead>
+            <tbody>
+                {% for revision in revisions %}
+                    <tr>
+                        <td>{{ revision.revision_number }}{% if loop.first %} (corrente){% endif %}</td>
+                        <td>{{ revision.created_at }}</td>
+                        <td>{{ revision.author | default(value="Non disponibile") }}</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p>Nessuna revisione disponibile.</p>
+    {% endif %}
+</article>
+{% endblock %}
