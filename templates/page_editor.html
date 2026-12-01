@@ -8,13 +8,7 @@
     {{ heading }}
 {% endblock page_title %}
 
-{% block breadcrumb %}
-    {% if mode == "edit" %}
-        {{ path }}
-    {% else %}
-        Nuova pagina
-    {% endif %}
-{% endblock breadcrumb %}
+{% block breadcrumb_area %}{% endblock breadcrumb_area %}
 
 {% block head %}
     <link rel="stylesheet" href="/static/css/editor.css">
@@ -33,6 +27,7 @@
     data-page-path="{{ path }}"
 >
     {% if mode == "create" %}
+    <div class="editor-path-field">
     <label for="page-path">Percorso della pagina</label>
     <input
         type="text"
@@ -43,11 +38,8 @@
         required
         autocomplete="off"
     >
+    </div>
     {% endif %}
-
-<div class="editor-actions">
-    <button type="button" id="btn-save">💾 Salva pagina</button>
-</div>
 
 <div class="view-toggle-bar">
     <button type="button" id="btn-view-split" class="active">💻 Split view</button>
@@ -96,6 +88,15 @@
         <div id="sidebar-toc"></div>
         <div id="preview"></div>
     </div>
+</div>
+
+<div class="editor-actions">
+    <div class="revision-comment-field">
+        <label for="revision-comment">Commento alla modifica (facoltativo)</label>
+        <input type="text" id="revision-comment" name="comment" maxlength="250"
+               placeholder="Es. Corretto un collegamento" autocomplete="off">
+    </div>
+    <button type="button" id="btn-save">💾 Salva pagina</button>
 </div>
 
 </form>

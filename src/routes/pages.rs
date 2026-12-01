@@ -18,12 +18,14 @@ pub const HOME_PAGE_PATH: &str = "Documentazione";
 
 pub type AppResult = Result<Response, AppError>;
 
-/// JSON submitted by the editor: only the path and original Markdown.
+/// JSON submitted by the editor: path, original Markdown and optional revision comment.
 /// Rendered HTML and page protection are server-controlled.
 #[derive(Deserialize)]
 pub struct SavePagePayload {
     pub path: String,
     pub markdown: String,
+    #[serde(default)]
+    pub comment: String,
 }
 
 #[derive(Serialize)]
@@ -82,6 +84,7 @@ struct RevisionSummary {
     revision_number: i64,
     author: Option<String>,
     created_at: String,
+    comment: Option<String>,
 }
 
 /// Lists revisions of a public page, newest first.
@@ -105,7 +108,7 @@ pub async fn view_history(
 
     // LEFT JOIN keeps revisions whose original author is unknown or deleted.
     let revisions = sqlx::query_as::<_, RevisionSummary>(
-        "SELECT r.revision_number, u.nickname AS author, r.created_at
+        "SELECT r.revision_number, u.nickname AS author, r.created_at, r.comment
          FROM page_revisions r
          LEFT JOIN users u ON u.id = r.author_id
          WHERE r.page_id = ?
@@ -202,6 +205,7 @@ pub async fn create_page(
     let path = normalize_page_path(&payload.path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
+    let comment = normalize_revision_comment(&payload.comment)?;
     let title = page_title_from_path(&path);
 
     // The page and its first revision must be committed together.
@@ -217,7 +221,7 @@ pub async fn create_page(
 
     match result {
         Ok(result) => {
-            append_revision(&mut tx, result.last_insert_rowid(), user.id).await?;
+            append_revision(&mut tx, result.last_insert_rowid(), user.id, comment).await?;
             tx.commit().await?;
             Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())
         }
@@ -291,6 +295,7 @@ pub async fn update_page(
     };
     let path = normalize_page_path(&raw_path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let comment = normalize_revision_comment(&payload.comment)?;
     let protected_editor = can_edit_protected(user.role);
     let mut tx = state.database.begin().await?;
 
@@ -309,7 +314,7 @@ pub async fn update_page(
     .await?;
 
     if let Some(page_id) = changed_id {
-        append_revision(&mut tx, page_id, user.id).await?;
+        append_revision(&mut tx, page_id, user.id, comment).await?;
     } else {
         // No updated row can mean missing page, denied permission, or no change.
         let protection = sqlx::query_scalar::<_, i64>(
@@ -334,20 +339,31 @@ pub async fn update_page(
     .into_response())
 }
 
+/// Normalizes optional plain-text comments and enforces the limit on the server.
+fn normalize_revision_comment(comment: &str) -> Result<Option<&str>, AppError> {
+    let comment = comment.trim();
+    if comment.encode_utf16().count() > 250 || comment.contains('\r') || comment.contains('\n') {
+        return Err(AppError::BadRequest("Il commento deve essere su una sola riga e non superare 250 caratteri.".to_string()));
+    }
+    Ok(if comment.is_empty() { None } else { Some(comment) })
+}
+
 /// Copies the current page into its next numbered revision inside the caller's transaction.
 async fn append_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     page_id: i64,
     author_id: i64,
+    comment: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO page_revisions (page_id, revision_number, title, markdown, author_id, created_at)
+        "INSERT INTO page_revisions (page_id, revision_number, title, markdown, author_id, created_at, comment)
          SELECT id, (SELECT COALESCE(MAX(revision_number), 0) + 1
                      FROM page_revisions WHERE page_id = pages.id),
-                title, markdown, ?, updated_at
+                title, markdown, ?, updated_at, ?
          FROM pages WHERE id = ?",
     )
     .bind(author_id)
+    .bind(comment)
     .bind(page_id)
     .execute(&mut **tx)
     .await?;
@@ -442,6 +458,16 @@ fn can_edit_protected(role: UserRole) -> bool {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn revision_comments_are_optional_and_bounded() {
+        assert_eq!(normalize_revision_comment("  ").unwrap(), None);
+        assert_eq!(normalize_revision_comment("  Corretto link  ").unwrap(), Some("Corretto link"));
+        assert!(normalize_revision_comment(&"a".repeat(250)).is_ok());
+        assert!(normalize_revision_comment(&"a".repeat(251)).is_err());
+        assert!(normalize_revision_comment("prima\ndopo").is_err());
+        assert!(normalize_revision_comment(&"🦀".repeat(126)).is_err());
+    }
 
     #[test]
     fn only_staff_and_admin_can_edit_protected_pages() {

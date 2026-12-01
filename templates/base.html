@@ -49,6 +49,11 @@
                     {% if is_protected %}
                         <span class="protected-label">Pagina protetta</span>
                     {% endif %}
+                    {% if mode is defined %}
+                        {% if mode == "edit" %}
+                            <a href="/{{ path }}">Visualizza pagina</a>
+                        {% endif %}
+                    {% endif %}
                     {% if page_actions_visible %}
                         {% if show_history %}
                             <a href="{{ page_url }}">Visualizza pagina</a>
@@ -67,11 +72,13 @@
             </details>
         </div>
     </div>
+    {% block breadcrumb_area %}
     <nav class="breadcrumb" aria-label="Percorso di navigazione">
             {% block breadcrumb %}
                 <a href="/">Home</a>
             {% endblock breadcrumb %}
         </nav>
+    {% endblock breadcrumb_area %}
 </div>
 
 <main class="site-main {% block main_class %}{% endblock main_class %}">

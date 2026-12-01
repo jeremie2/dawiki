@@ -228,11 +228,6 @@ button {
     padding-left: 2rem;
 }
 
-/*.wiki-content li,
-#preview li {
-    margin-bottom: 10px;
-}*/
-
 /* Prism code blocks: rounded container and clean inner code */
 .wiki-content pre[class*="language-"],
 #preview pre[class*="language-"] {

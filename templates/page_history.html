@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
-{% block title %}Storico - {{ title }} - DaWiki{% endblock %}
-{% block page_title %}Storico: {{ title }}{% endblock %}
+{% block title %}Revisioni - {{ title }} - DaWiki{% endblock %}
+{% block page_title %}Revisioni: {{ title }}{% endblock %}
 
 {% block breadcrumb %}
     {% for item in breadcrumb %}
@@ -16,7 +16,7 @@
     {% if revisions | length > 0 %}
         <table>
             <thead>
-                <tr><th>Revisione</th><th>Data (UTC)</th><th>Autore</th></tr>
+                <tr><th>Revisione</th><th>Data (UTC)</th><th>Autore</th><th>Commento</th></tr>
             </thead>
             <tbody>
                 {% for revision in revisions %}
@@ -24,6 +24,7 @@
                         <td>{{ revision.revision_number }}{% if loop.first %} (corrente){% endif %}</td>
                         <td>{{ revision.created_at }}</td>
                         <td>{{ revision.author | default(value="Non disponibile") }}</td>
+                        <td style="overflow-wrap: anywhere">{{ revision.comment | default(value="—") }}</td>
                     </tr>
                 {% endfor %}
             </tbody>

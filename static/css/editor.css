@@ -129,8 +129,67 @@
 
 .editor-actions {
     display: flex;
-    justify-content: flex-end;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 20px;
+    margin-top: 20px;
+    padding: 16px;
+    background: var(--panel-background);
+    color: var(--panel-text);
+    border-radius: 10px;
+}
+
+.editor-path-field {
+    display: grid;
+    gap: 6px;
     margin-bottom: 16px;
+    padding: 16px;
+    background: var(--panel-background);
+    color: var(--panel-text);
+    border-radius: 10px;
+}
+
+.revision-comment-field {
+    flex: 1 1 320px;
+    min-width: 0;
+    display: grid;
+    gap: 6px;
+}
+
+#page-path,
+#revision-comment {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid #d05d19;
+    border-radius: 6px;
+    background: #303038;
+    color: #e1e1e1;
+    font: inherit;
+}
+
+#page-path::placeholder,
+#revision-comment::placeholder {
+    color: #b8b8b8;
+}
+
+#btn-save {
+    margin-left: auto;
+    min-height: 40px;
+    cursor: pointer;
+}
+
+@media (prefers-color-scheme: light) {
+    #page-path,
+    #revision-comment {
+        background: #fff;
+        color: #222;
+    }
+
+    #page-path::placeholder,
+    #revision-comment::placeholder {
+        color: #666;
+    }
 }
 
 .view-toggle-bar button,

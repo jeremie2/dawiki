@@ -345,10 +345,11 @@ async function savePage() {
         return;
     }
 
-    // Persist the original Markdown, never the generated preview HTML.
+    // Persist the original Markdown and revision comment, never the preview HTML.
     const payload = {
         path: pagePath,
-        markdown: markdownInput.value
+        markdown: markdownInput.value,
+        comment: document.getElementById("revision-comment").value.trim()
     };
 
     const form = document.getElementById("page-editor-form");
@@ -367,18 +368,40 @@ async function savePage() {
             body: JSON.stringify(payload)
         });
 
-        const result = await response.json();
-
-        if (response.ok) {
-            window.location.href = result.redirect_url;
-        } else {
-            alert(result.message || "Errore durante il salvataggio.");
+        // Error responses may be HTML or plain text, not just JSON.
+        if (!response.ok) {
+            if (response.status === 409 && !isEdit) {
+                alert("Pagina già esistente.");
+                return;
+            }
+            const contentType = response.headers.get("content-type") || "";
+            let message;
+            if (contentType.includes("application/json")) {
+                const result = await response.json().catch(() => null);
+                message = result?.message;
+            } else if (contentType.includes("text/plain")) {
+                message = await response.text();
+            }
+            alert(message || `Errore durante il salvataggio (HTTP ${response.status}).`);
+            return;
         }
+
+        const result = await response.json().catch(() => null);
+        if (!result?.redirect_url) {
+            alert("Risposta del server non valida.");
+            return;
+        }
+        window.location.href = result.redirect_url;
     } catch (error) {
         console.error(error);
         alert("Impossibile contattare il server.");
     }
 }
+
+// Saving is explicit: Enter in the comment field must not submit the form.
+document.getElementById("page-editor-form").addEventListener("submit", event => {
+    event.preventDefault();
+});
 
 document
     .getElementById("btn-save")
