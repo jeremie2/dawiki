@@ -131,6 +131,55 @@ pub async fn view_history(
     render_template(&state.tera, "page_history.html", context)
 }
 
+/// A saved snapshot and its metadata, independent of the current page content.
+#[derive(sqlx::FromRow, Serialize)]
+struct RevisionRow {
+    title: String,
+    markdown: String,
+    revision_number: i64,
+    author: Option<String>,
+    created_at: String,
+    comment: Option<String>,
+    current_revision: i64,
+}
+
+/// Renders a numbered revision without offering editing actions.
+pub async fn view_revision(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path((number, raw_path)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path)
+        .map_err(|error| AppError::BadRequest(error.to_string()))?;
+
+    let revision = sqlx::query_as::<_, RevisionRow>(
+        "SELECT r.title, r.markdown, r.revision_number, u.nickname AS author,
+                r.created_at, r.comment,
+                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision
+         FROM pages p
+         JOIN page_revisions r ON r.page_id = p.id
+         LEFT JOIN users u ON u.id = r.author_id
+         WHERE p.path = ? AND r.revision_number = ?",
+    )
+    .bind(&path)
+    .bind(number)
+    .fetch_optional(&state.database)
+    .await?;
+    let Some(revision) = revision else {
+        return Err(AppError::NotFound(format!(
+            "La revisione {} della pagina /{} non esiste.", number, path
+        )));
+    };
+
+    let rendered = render_markdown(&revision.markdown)?;
+    let mut context = page_view_context(&path, &revision.title, &rendered.html, &rendered.toc_html);
+    let user = current_user(&state, &headers).await?;
+    insert_navigation_context(&mut context, user.as_ref());
+    context.insert("show_revision", &true);
+    context.insert("revision", &revision);
+    render_template(&state.tera, "page_view.html", context)
+}
+
 /// Both views share page lookup, navigation and permission checks.
 async fn view_page_by_path(
     state: &AppState,

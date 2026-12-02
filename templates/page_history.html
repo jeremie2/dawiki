@@ -21,7 +21,7 @@
             <tbody>
                 {% for revision in revisions %}
                     <tr>
-                        <td>{{ revision.revision_number }}{% if loop.first %} (corrente){% endif %}</td>
+                        <td><a href="/~revisione/{{ revision.revision_number }}/{{ path }}">{{ revision.revision_number }}</a>{% if loop.first %} (corrente){% endif %}</td>
                         <td>{{ revision.created_at }}</td>
                         <td>{{ revision.author | default(value="Non disponibile") }}</td>
                         <td style="overflow-wrap: anywhere">{{ revision.comment | default(value="—") }}</td>

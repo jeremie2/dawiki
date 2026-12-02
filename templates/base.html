@@ -54,6 +54,10 @@
                             <a href="/{{ path }}">Visualizza pagina</a>
                         {% endif %}
                     {% endif %}
+                    {% if show_revision %}
+                        <a href="{{ page_url }}">Visualizza pagina</a>
+                        <a href="{{ history_url }}">Revisioni</a>
+                    {% endif %}
                     {% if page_actions_visible %}
                         {% if show_history %}
                             <a href="{{ page_url }}">Visualizza pagina</a>
@@ -64,7 +68,7 @@
                     {% endif %}
                     {% if can_edit_page %}
                         <a href="{{ edit_url }}">Modifica</a>
-                    {% elif not authenticated %}
+                    {% elif not authenticated and not show_revision %}
                         <a href="/~login">Accedi per modificare</a>
                     {% endif %}
                     {% if authenticated %}<a href="/~nuova">Nuova pagina</a>{% endif %}

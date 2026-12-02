@@ -420,3 +420,17 @@ button {
         color: #333;
     }
 }
+
+/* Metadata banner for a numbered revision. */
+.revision-notice {
+    background: var(--panel-background);
+    color: var(--panel-text);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 20px;
+    overflow-wrap: anywhere;
+}
+
+.revision-notice a {
+    color: var(--panel-link);
+}

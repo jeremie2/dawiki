@@ -14,6 +14,18 @@
 {% endblock breadcrumb %}
 
 {% block content %}
+    {% if show_revision %}
+        <section class="revision-notice" aria-label="Informazioni sulla revisione">
+            {% if revision.revision_number == revision.current_revision %}
+                <strong>Stai visualizzando la revisione corrente.</strong>
+            {% else %}
+                <strong>Stai visualizzando una vecchia revisione.</strong>
+            {% endif %}
+            <p>Revisione {{ revision.revision_number }} — {{ revision.created_at }} (UTC) — {{ revision.author | default(value="Non disponibile") }}</p>
+            {% if revision.comment %}<p>Commento: {{ revision.comment }}</p>{% endif %}
+            <p><a href="{{ page_url }}">Visualizza pagina</a> · <a href="{{ history_url }}">Revisioni</a></p>
+        </section>
+    {% endif %}
     <div class="page-layout">
         {% if toc_html %}
             <aside class="toc-sidebar">
