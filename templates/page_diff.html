@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Confronto revisioni - {{ title }} - DaWiki{% endblock %}
+{% block page_title %}Confronto revisioni: {{ title }}{% endblock %}
+{% block breadcrumb %}
+{% for item in breadcrumb %}<a href="{{ item.href }}">{{ item.label }}</a>{% if not loop.last %}/{% endif %}{% endfor %}
+{% endblock %}
+{% block content %}
+<article class="wiki-content">
+    <div class="revision-notice">
+        <a href="/~revisione/{{ old_number }}/{{ path }}">Revisione {{ old_number }}</a> →
+        <a href="/~revisione/{{ new_number }}/{{ path }}">Revisione {{ new_number }}</a>
+        <p><a href="{{ history_url }}">Revisioni</a> · <a href="{{ page_url }}">Visualizza pagina</a></p>
+        {% if old_title != new_title %}<p>Titolo: {{ old_title }} → {{ new_title }}</p>{% endif %}
+    </div>
+    {% if same_markdown %}<p>Nessuna differenza nel sorgente Markdown.</p>{% else %}
+    <p>− Righe eliminate · + Righe aggiunte</p>
+    <div class="revision-diff" role="region" aria-label="Differenze nel sorgente Markdown" tabindex="0">
+        {% for line in lines %}<div class="diff-line diff-{{ line.kind }}"><span class="diff-number">{{ line.old_number | default(value="") }}</span><span class="diff-number">{{ line.new_number | default(value="") }}</span><span>{{ line.sign }}</span><span class="diff-text">{{ line.text }}</span></div>{% endfor %}
+    </div>
+    {% endif %}
+</article>
+{% endblock %}

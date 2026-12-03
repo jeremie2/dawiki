@@ -434,3 +434,36 @@ button {
 .revision-notice a {
     color: var(--panel-link);
 }
+
+
+/* Unified Markdown comparison. */
+.diff-submit {
+    padding: 8px 14px;
+    border: 1px solid var(--panel-accent);
+    border-radius: 6px;
+    background: var(--panel-background);
+    color: var(--panel-text);
+    cursor: pointer;
+    font: inherit;
+}
+.revision-diff {
+    overflow-x: auto;
+    border-radius: 8px;
+    background: #1d1e29;
+    color: #e1e1e1;
+    font: 14px/1.6 monospace;
+}
+.diff-line {
+    display: grid;
+    grid-template-columns: 5ch 5ch 2ch 1fr;
+    min-width: max-content;
+}
+.diff-number { text-align: right; padding-right: 1ch; opacity: .8; }
+.diff-text { white-space: pre; tab-size: 4; padding-right: 1ch; }
+.diff-removed { background: #49282d; color: #ffd5d5; }
+.diff-added { background: #203d2d; color: #d1f5d9; }
+@media (prefers-color-scheme: light) {
+    .revision-diff { background: #f5f5f5; color: #222; }
+    .diff-removed { background: #fce1e1; color: #721c24; }
+    .diff-added { background: #dff3e3; color: #18552a; }
+}

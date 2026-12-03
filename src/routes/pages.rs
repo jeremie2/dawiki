@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::{Html, IntoResponse, Response},
     Json,
     http::{HeaderMap, StatusCode},
@@ -128,6 +128,10 @@ pub async fn view_history(
         is_protected == 0 || can_edit_protected(u.role)
     }));
     context.insert("revisions", &revisions);
+    if revisions.len() >= 2 {
+        context.insert("diff_old", &revisions[1].revision_number);
+        context.insert("diff_new", &revisions[0].revision_number);
+    }
     render_template(&state.tera, "page_history.html", context)
 }
 
@@ -178,6 +182,98 @@ pub async fn view_revision(
     context.insert("show_revision", &true);
     context.insert("revision", &revision);
     render_template(&state.tera, "page_view.html", context)
+}
+
+#[derive(Deserialize)]
+pub struct DiffQuery {
+    old: i64,
+    new: i64,
+}
+
+#[derive(Serialize)]
+struct DiffLine {
+    kind: &'static str,
+    sign: &'static str,
+    old_number: Option<usize>,
+    new_number: Option<usize>,
+    text: String,
+}
+
+/// Compare raw Markdown, preserving whitespace and line endings.
+fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    diff.iter_all_changes().map(|change| {
+        let (kind, sign) = match change.tag() {
+            ChangeTag::Delete => ("removed", "-"),
+            ChangeTag::Insert => ("added", "+"),
+            ChangeTag::Equal => ("equal", " "),
+        };
+        DiffLine {
+            kind, sign,
+            old_number: change.old_index().map(|i| i + 1),
+            new_number: change.new_index().map(|i| i + 1),
+            text: change.value().trim_end_matches(['\r', '\n']).to_string(),
+        }
+    }).collect()
+}
+
+/// Compare two snapshots of the same public page.
+pub async fn view_diff(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path(raw_path): Path<String>,
+    Query(query): Query<DiffQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path)
+        .map_err(|error| AppError::BadRequest(error.to_string()))?;
+    if query.old <= 0 || query.new <= query.old {
+        return Err(AppError::BadRequest("Seleziona due revisioni distinte in ordine cronologico.".into()));
+    }
+    let rows = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT r.revision_number, r.title, r.markdown FROM page_revisions r
+         JOIN pages p ON p.id = r.page_id
+         WHERE p.path = ? AND r.revision_number IN (?, ?)
+         ORDER BY r.revision_number",
+    ).bind(&path).bind(query.old).bind(query.new)
+        .fetch_all(&state.database).await?;
+    let [old, new] = rows.as_slice() else {
+        return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
+    };
+    // Bound the work and keep CPU-intensive comparison off the async executor.
+    if old.2.len().saturating_add(new.2.len()) > 1_000_000 {
+        return Err(AppError::BadRequest("Revisioni troppo grandi per il confronto.".into()));
+    }
+    let old_text = old.2.clone();
+    let new_text = new.2.clone();
+    let lines = tokio::task::spawn_blocking(move || diff_lines(&old_text, &new_text))
+        .await.map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut context = page_view_context(&path, &new.1, "", "");
+    let user = current_user(&state, &headers).await?;
+    insert_navigation_context(&mut context, user.as_ref());
+    context.insert("show_diff", &true);
+    context.insert("old_number", &query.old);
+    context.insert("new_number", &query.new);
+    context.insert("old_title", &old.1);
+    context.insert("new_title", &new.1);
+    context.insert("same_markdown", &(old.2 == new.2));
+    context.insert("lines", &lines);
+    render_template(&state.tera, "page_diff.html", context)
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::diff_lines;
+    #[test]
+    fn comparison_preserves_numbers_and_indentation() {
+        let lines = diff_lines("a\n  b\n", "a\n  c\n");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].old_number, Some(1));
+        assert_eq!(lines[1].kind, "removed");
+        assert_eq!(lines[1].text, "  b");
+        assert_eq!(lines[2].kind, "added");
+        assert_eq!(lines[2].new_number, Some(2));
+    }
 }
 
 /// Both views share page lookup, navigation and permission checks.
