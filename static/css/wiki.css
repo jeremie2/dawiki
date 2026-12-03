@@ -467,3 +467,12 @@ button {
     .diff-removed { background: #fce1e1; color: #721c24; }
     .diff-added { background: #dff3e3; color: #18552a; }
 }
+
+/* Restore confirmation. */
+.restore-panel form { display: grid; gap: 10px; }
+.restore-panel input:not([type="hidden"]) {
+    width: 100%; padding: 10px; border: 1px solid #777;
+    border-radius: 6px; background: #151515; color: #e1e1e1; font: inherit;
+}
+.restore-panel input::placeholder { color: #aaa; }
+.restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; }

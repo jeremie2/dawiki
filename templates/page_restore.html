@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Ripristino revisione - DaWiki{% endblock title %}
+{% block page_title %}Ripristino revisione: {{ title }}{% endblock page_title %}
+{% block breadcrumb %}
+    {% for item in breadcrumb %}<a href="{{ item.href }}">{{ item.label }}</a>{% if not loop.last %}/{% endif %}{% endfor %}
+{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel">
+    {% if restore_changed %}<p role="alert"><strong>La pagina è stata modificata nel frattempo. Verifica la nuova revisione corrente prima di confermare nuovamente.</strong></p>{% endif %}
+    <p>Revisione da ripristinare: <a href="{{ revision_url }}">{{ number }}</a></p>
+    <p>Revisione corrente: <a href="/~revisione/{{ current_revision }}/{{ path }}">{{ current_revision }}</a></p>
+    <p>Il contenuto verrà salvato come nuova revisione, se diverso da quello corrente. Le revisioni precedenti saranno conservate.</p>
+    <form method="post" action="{{ restore_url }}">
+        <input type="hidden" name="expected_revision" value="{{ current_revision }}">
+        <input type="hidden" name="page_id" value="{{ page_id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="restore-comment">Commento (facoltativo)</label>
+        <input id="restore-comment" name="comment" maxlength="250" placeholder="Ripristinata la revisione {{ number }}">
+        <div class="restore-actions">
+            <a href="{{ revision_url }}">Annulla</a>
+            <button class="diff-submit" type="submit">Conferma ripristino</button>
+        </div>
+    </form>
+</section>
+{% endblock content %}

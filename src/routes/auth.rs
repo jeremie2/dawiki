@@ -144,6 +144,11 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
     })
 }
 
+/// Derives a form token distinct from the stored session hash.
+pub fn restore_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("restore:{token}")))
+}
+
 /// Resolves the session cookie into an identity and its current role.
 ///
 /// Returns `Ok(None)` when no valid session exists.

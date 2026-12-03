@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Form, Path, Query, State},
     response::{Html, IntoResponse, Response},
     Json,
     http::{HeaderMap, StatusCode},
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tera::Context;
 
 use crate::app_state::AppState;
-use crate::routes::auth::{current_user, UserRole};
+use crate::routes::auth::{current_user, restore_form_token, UserRole};
 use crate::error::AppError;
 use crate::markdown::render_markdown;
 use crate::page_path::{normalize_page_path, page_title_from_path};
@@ -179,10 +179,134 @@ pub async fn view_revision(
     let mut context = page_view_context(&path, &revision.title, &rendered.html, &rendered.toc_html);
     let user = current_user(&state, &headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
+    let protection = sqlx::query_scalar::<_, i64>("SELECT is_protected FROM pages WHERE path = ?")
+        .bind(&path).fetch_optional(&state.database).await?;
+    if revision.revision_number < revision.current_revision && user.as_ref().is_some_and(|u| {
+        protection.is_some_and(|p| p == 0 || can_edit_protected(u.role))
+    }) {
+        context.insert("restore_url", &format!("/~ripristina/{number}/{path}"));
+    }
     context.insert("show_revision", &true);
     context.insert("revision", &revision);
     render_template(&state.tera, "page_view.html", context)
 }
+
+/// Confirmation fields are checked again on submission.
+#[derive(Deserialize)]
+pub struct RestoreForm {
+    expected_revision: i64,
+    page_id: i64,
+    csrf: String,
+    #[serde(default)]
+    comment: String,
+}
+
+#[derive(Deserialize)]
+pub struct RestoreQuery {
+    changed: Option<u8>,
+}
+
+pub async fn show_restore_form(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path((number, raw_path)): Path<(i64, String)>,
+    Query(query): Query<RestoreQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/~login").into_response());
+    };
+    let path = normalize_page_path(&raw_path)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        "SELECT p.id, p.title, p.is_protected,
+                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
+         FROM pages p JOIN page_revisions r ON r.page_id = p.id
+         WHERE p.path = ? AND r.revision_number = ?",
+    ).bind(&path).bind(number).fetch_optional(&state.database).await?;
+    let Some((page_id, title, protection, current)) = row else {
+        return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
+    };
+    if protection != 0 && !can_edit_protected(user.role) {
+        return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
+    }
+    if number >= current {
+        return Ok(Redirect::to(&format!("/~storico/{path}")).into_response());
+    }
+    let mut context = page_view_context(&path, &title, "", "");
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("show_restore", &true);
+    context.insert("restore_changed", &(query.changed == Some(1)));
+    context.insert("number", &number);
+    context.insert("current_revision", &current);
+    context.insert("page_id", &page_id);
+    context.insert("csrf", &restore_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
+    context.insert("restore_url", &format!("/~ripristina/{number}/{path}"));
+    context.insert("revision_url", &format!("/~revisione/{number}/{path}"));
+    render_template(&state.tera, "page_restore.html", context)
+}
+
+/// Restore a snapshot atomically, without changing historical rows.
+pub async fn restore_revision(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path((number, raw_path)): Path<(i64, String)>,
+    headers: HeaderMap,
+    Form(form): Form<RestoreForm>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if restore_form_token(&headers).as_deref() != Some(form.csrf.as_str()) {
+        return Ok((StatusCode::FORBIDDEN, "Conferma non valida. Riapri la pagina di ripristino.").into_response());
+    }
+    let path = normalize_page_path(&raw_path)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let automatic = format!("Ripristinata la revisione {number}");
+    let comment = normalize_revision_comment(&form.comment)?.unwrap_or(&automatic);
+    let mut tx = state.database.begin().await?;
+    // Start with a write, as in update_page, to serialize SQLite writers.
+    let changed = sqlx::query_scalar::<_, i64>(RESTORE_SQL)
+        .bind(number).bind(number).bind(&path).bind(form.page_id)
+        .bind(can_edit_protected(user.role)).bind(form.expected_revision)
+        .bind(number).bind(number).bind(number)
+        .fetch_optional(&mut *tx).await?;
+    if let Some(id) = changed {
+        append_revision(&mut tx, id, user.id, Some(comment)).await?;
+    } else {
+        let row = sqlx::query_as::<_, (i64, i64, i64, bool)>(
+            "SELECT p.id, p.is_protected,
+                    (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id),
+                    (p.title = r.title AND p.markdown = r.markdown)
+             FROM pages p JOIN page_revisions r ON r.page_id = p.id
+             WHERE p.path = ? AND r.revision_number = ?",
+        ).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
+        let Some((id, protection, current, identical)) = row else {
+            return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
+        };
+        if protection != 0 && !can_edit_protected(user.role) {
+            return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
+        }
+        if id != form.page_id || current != form.expected_revision {
+            tx.rollback().await?;
+            return Ok(Redirect::to(&format!("/~ripristina/{number}/{path}?changed=1")).into_response());
+        }
+        if !identical {
+            return Err(AppError::BadRequest("Ripristino non valido.".into()));
+        }
+    }
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("/~storico/{path}")).into_response())
+}
+
+const RESTORE_SQL: &str = "UPDATE pages SET
+    title = (SELECT title FROM page_revisions WHERE page_id = pages.id AND revision_number = ?),
+    markdown = (SELECT markdown FROM page_revisions WHERE page_id = pages.id AND revision_number = ?),
+    updated_at = CURRENT_TIMESTAMP
+    WHERE path = ? AND id = ? AND (is_protected = 0 OR ? = 1)
+    AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = pages.id) = ?
+    AND EXISTS (SELECT 1 FROM page_revisions WHERE page_id = pages.id AND revision_number = ?)
+    AND (title <> (SELECT title FROM page_revisions WHERE page_id = pages.id AND revision_number = ?)
+         OR markdown <> (SELECT markdown FROM page_revisions WHERE page_id = pages.id AND revision_number = ?))
+    RETURNING id";
 
 #[derive(Deserialize)]
 pub struct DiffQuery {

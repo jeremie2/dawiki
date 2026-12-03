@@ -54,7 +54,7 @@
                             <a href="/{{ path }}">Visualizza pagina</a>
                         {% endif %}
                     {% endif %}
-                    {% if show_revision or show_diff %}
+                    {% if show_revision or show_diff or show_restore %}
                         <a href="{{ page_url }}">Visualizza pagina</a>
                         <a href="{{ history_url }}">Revisioni</a>
                     {% endif %}
@@ -65,6 +65,9 @@
                             <a href="{{ history_url }}">Revisioni</a>
                         {% endif %}
                         <a href="{{ source_url }}" target="_blank" rel="noopener">Mostra sorgente</a>
+                    {% endif %}
+                    {% if show_revision and restore_url %}
+                        <a href="{{ restore_url }}">Ripristina revisione</a>
                     {% endif %}
                     {% if can_edit_page %}
                         <a href="{{ edit_url }}">Modifica</a>
