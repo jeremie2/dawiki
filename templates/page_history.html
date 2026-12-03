@@ -17,7 +17,7 @@
         <form method="get" action="/~diff/{{ path }}">
         <table>
             <thead>
-                <tr><th>Revisione</th>{% if diff_old is defined %}<th>Prima</th><th>Dopo</th>{% endif %}<th>Data (UTC)</th><th>Autore</th><th>Commento</th></tr>
+                <tr><th>Revisione</th>{% if diff_old is defined %}<th>Prima</th><th>Dopo</th>{% endif %}<th>Data</th><th>Autore</th><th>Commento</th></tr>
             </thead>
             <tbody>
                 {% for revision in revisions %}
@@ -27,7 +27,7 @@
                         <td><input type="radio" name="old" value="{{ revision.revision_number }}" aria-label="Prima: revisione {{ revision.revision_number }}" {% if revision.revision_number == diff_old %}checked{% endif %} required></td>
                         <td><input type="radio" name="new" value="{{ revision.revision_number }}" aria-label="Dopo: revisione {{ revision.revision_number }}" {% if revision.revision_number == diff_new %}checked{% endif %} required></td>
                         {% endif %}
-                        <td>{{ revision.created_at }}</td>
+                        <td><time data-relative-date datetime="{{ revision.created_at | replace(from=" ", to="T") }}Z" title="{{ revision.created_at }} (UTC)">{{ revision.created_at }} (UTC)</time></td>
                         <td>{{ revision.author | default(value="Non disponibile") }}</td>
                         <td style="overflow-wrap: anywhere">{{ revision.comment | default(value="—") }}</td>
                     </tr>

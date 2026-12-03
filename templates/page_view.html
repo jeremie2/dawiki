@@ -21,7 +21,7 @@
             {% else %}
                 <strong>Stai visualizzando una vecchia revisione.</strong>
             {% endif %}
-            <p>Revisione {{ revision.revision_number }} — {{ revision.created_at }} (UTC) — {{ revision.author | default(value="Non disponibile") }}</p>
+            <p>Revisione {{ revision.revision_number }} — <time data-relative-date datetime="{{ revision.created_at | replace(from=" ", to="T") }}Z" title="{{ revision.created_at }} (UTC)">{{ revision.created_at }} (UTC)</time> — {{ revision.author | default(value="Non disponibile") }}</p>
             {% if revision.comment %}<p>Commento: {{ revision.comment }}</p>{% endif %}
             <p><a href="{{ page_url }}">Visualizza pagina</a> · <a href="{{ history_url }}">Revisioni</a></p>
         </section>
