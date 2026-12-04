@@ -80,7 +80,8 @@ function toggleLineSymbol(symbol) {
   const end = markdownInput.selectionEnd;
   const text = markdownInput.value;
 
-  const selectionStartLineStart = text.lastIndexOf('\n', start - 1) + 1;
+  // lastIndexOf clamps negative positions to zero.
+  const selectionStartLineStart = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
   let selectionEndLineEnd = text.indexOf('\n', end);
   if (selectionEndLineEnd === -1) selectionEndLineEnd = text.length;
 
@@ -324,6 +325,28 @@ btnSplit.addEventListener('click', () => changeView('split-view', btnSplit));
 btnInput.addEventListener('click', () => changeView('only-input', btnInput));
 btnPreview.addEventListener('click', () => changeView('only-preview', btnPreview));
 
+// :::::::::::::::::::::: CANCEL
+
+const editorForm = document.getElementById("page-editor-form");
+const initialMarkdown = markdownInput.value;
+const initialPath = getPagePath();
+const initialComment = document.getElementById("revision-comment").value;
+let saving = false;
+
+function hasUnsavedChanges() {
+    return markdownInput.value !== initialMarkdown ||
+        getPagePath() !== initialPath ||
+        document.getElementById("revision-comment").value !== initialComment;
+}
+
+document.getElementById("btn-cancel").addEventListener("click", () => {
+    if (saving) return;
+    if (hasUnsavedChanges() && !window.confirm("Abbandonare le modifiche non salvate?")) return;
+    window.location.href = editorForm.dataset.mode === "edit"
+        ? "/" + initialPath.split("/").map(encodeURIComponent).join("/")
+        : "/";
+});
+
 // :::::::::::::::::::::: SAVE
 
 function getPagePath() {
@@ -338,6 +361,7 @@ function getPagePath() {
 }
 
 async function savePage() {
+    if (saving) return;
     const pagePath = getPagePath();
 
     if (!pagePath) {
@@ -359,6 +383,9 @@ async function savePage() {
         ? `/~modifica/${encodeURIComponent(pagePath)}`
         : "/~nuova";
 
+    saving = true;
+    document.getElementById("btn-save").disabled = true;
+    document.getElementById("btn-cancel").disabled = true;
     try {
         const response = await fetch(url, {
             method: "POST",
@@ -395,6 +422,10 @@ async function savePage() {
     } catch (error) {
         console.error(error);
         alert("Impossibile contattare il server.");
+    } finally {
+        saving = false;
+        document.getElementById("btn-save").disabled = false;
+        document.getElementById("btn-cancel").disabled = false;
     }
 }
 

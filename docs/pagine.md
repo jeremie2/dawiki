@@ -6,12 +6,12 @@ Il Markdown è il dato persistente. L'anteprima JavaScript non viene salvata.
 
 ```text
 Editor -> marked + tag speciali + DOMPurify -> anteprima locale
-       -> JSON { path, markdown } -> Axum -> SQLite
+       -> JSON { path, markdown, comment } -> Axum -> SQLite
 SQLite -> render_markdown() -> HTML + indice -> Tera -> pagina
        -> escaping Tera -> sorgente letterale
 ```
 
-`savePage()` invia il percorso e il testo. `SavePagePayload` deserializza questi campi. Le route verificano autenticazione e, in modifica, protezione della pagina. Il titolo della nuova pagina deriva dall'ultimo segmento del percorso. I parametri SQL sono associati con `.bind()`, non concatenati alla query.
+`savePage()` invia il percorso, il testo e il commento facoltativo. `SavePagePayload` deserializza questi campi. Le route verificano autenticazione e, in modifica, protezione della pagina. Il titolo della nuova pagina deriva dall'ultimo segmento del percorso. I parametri SQL sono associati con `.bind()`, non concatenati alla query.
 
 ## Lettura e rendering
 
@@ -29,4 +29,4 @@ La migrazione `20261129150000_remove_stored_html.sql` elimina le colonne derivat
 
 ## Limiti attuali
 
-La sanificazione dell'anteprima e quella server usano librerie diverse: la parità non è garantita per ogni input. Non esiste ancora uno storico delle revisioni, una gestione degli allegati o una cache HTML. L'eventuale cache dovrà considerare anche il cambio di stato del supporto Ubuntu nel tempo.
+La sanificazione dell'anteprima e quella server usano librerie diverse: la parità non è garantita per ogni input. Lo storico delle revisioni è descritto in [revisioni.md](revisioni.md). Non esistono ancora un blocco delle modifiche concorrenti nell’editor, una gestione degli allegati o una cache HTML. L'eventuale cache dovrà considerare anche il cambio di stato del supporto Ubuntu nel tempo.

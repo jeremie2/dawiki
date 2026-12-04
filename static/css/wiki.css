@@ -135,10 +135,15 @@ button {
     background-color: #1d1e29;
     border: 1px solid #984514;
     border-radius: 4px;
-    color: #f2b089;
+    color: #c6ab99;
     font-family: Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace;
     font-size: 18px;
     line-height: 1.4;
+}
+
+.wiki-content blockquote code {
+    background-color: #323344;
+    color: #e2c4af;
 }
 
 /* Code blocks without Prism highlighting */
