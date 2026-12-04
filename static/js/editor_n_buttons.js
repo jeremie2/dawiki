@@ -10,11 +10,9 @@ const preview = document.getElementById('preview');
 
 // Preview stays in the browser; the server renders published pages independently.
 function updatePreview() {
-    preview.innerHTML = marked.parse(markdownInput.value);
+    preview.innerHTML = renderWikiPreview(markdownInput.value);
 
     generateTableOfContents(preview);
-    parseUbuntuVersions(preview);
-    parseForumTag(preview);
 
     preview.innerHTML = DOMPurify.sanitize(preview.innerHTML);
 

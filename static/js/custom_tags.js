@@ -38,36 +38,59 @@ const ALERT_TEMPLATES = {
         </div>`      
 };
 
-/// :::::::::::::::::::::: HELPER FUNCTION "IS TAG"
+// Recognize wiki tags only in Markdown paragraphs made entirely of tag lines.
+function wikiParagraphTags(token) {
+    if (token.type !== 'paragraph') return null;
+    const tags = token.raw.trim().split(/\r?\n/).map(line => {
+        const text = line.trim();
+        const index = /^\[IND(?:-([23]))?\]$/.exec(text);
+        if (index) return { kind: 'index', level: Number(index[1] || 1) };
+        const match = /^\[(UBU|FORUM)\s+([^\[\]\r\n]+)\]$/i.exec(text);
+        if (!match || !match[2].trim()) return null;
+        return { kind: match[1].toLowerCase(), value: match[2].trim() };
+    });
+    return tags.every(Boolean) ? tags : null;
+}
 
-/**
-* Checks whether a given text tag is located within protected areas
-* (such as <pre> code blocks, <code> tags, or input/textarea elements). 
-*
-* @param {string} tagText - The full tag to check (e.g., "[UBU 24.04]" or "[IND]")
-* @param {HTMLElement} container - The preview area of ​​your editor (e.g., previewArea)
-* @returns {boolean} - True if the tag is inside a code block and should be ignored; otherwise, False. 
-*/
+function escapeWikiHtml(value) {
+    return value.replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+}
 
-function isTagInsideCode(tagText, container) {
-    if (!container || !tagText) return false;
-
-    // Selects every blocks and element with raw text inside.
-    const protectedElements = container.querySelectorAll('code, pre, textarea, input');
-    
-    // Checks if text is part of a protectedElements.
-    for (const element of protectedElements) {
-        // For input/textarea it checks `.value`. For html tags checks `.textContent``
-        const content = (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') 
-            ? element.value 
-            : element.textContent;
-
-        if (content && content.includes(tagText)) {
-            return true; // Protected tag! It mast remain raw.
+function renderWikiPreview(markdown) {
+    const tokens = marked.lexer(markdown);
+    let maxLevel = 0;
+    const headingLevels = [];
+    marked.walkTokens(tokens, token => {
+        if (token.type === 'heading') headingLevels.push(token.depth);
+        for (const tag of wikiParagraphTags(token) || []) {
+            if (tag.kind === 'index') maxLevel = Math.max(maxLevel, tag.level);
         }
-    }
-    
-    return false; // Safe tag, it can be rendered.
+    });
+    const inserted = new Set();
+    marked.walkTokens(tokens, token => {
+        const tags = wikiParagraphTags(token);
+        if (!tags) return;
+        const blocks = [];
+        for (const tag of tags) {
+            if (inserted.has(tag.kind)) continue;
+            if (tag.kind === 'index') {
+                if (tag.level !== maxLevel || !headingLevels.some(level => level <= maxLevel)) continue;
+                blocks.push(`<div data-wiki-index="${maxLevel}"></div>`);
+            } else if (tag.kind === 'ubu') {
+                blocks.push(renderUbuntuBox(tag.value));
+            } else {
+                blocks.push(renderForumBox(tag.value));
+            }
+            inserted.add(tag.kind);
+        }
+        if (blocks.length) {
+            // Replace the paragraph token, not arbitrary text in rendered HTML.
+            Object.assign(token, { type: 'html', text: blocks.join('\n'), tokens: [] });
+        }
+    });
+    return marked.parser(tokens);
 }
 
 // ::::::::::::::::::::::::::::::::::::::
@@ -106,7 +129,7 @@ function generateTocOl(headings) {
       tocHtml += '</li>';
     }
 
-    tocHtml += `<li><a href="#${uniqueId}">${heading.innerText}</a>`;
+    tocHtml += `<li><a href="#${uniqueId}">${escapeWikiHtml(heading.textContent)}</a>`;
   });
 
   // Closes all open lists.
@@ -126,32 +149,15 @@ function generateTocOl(headings) {
 // :::::::::::::::::::::: MAIN FUNCTION toc
 
 function generateTableOfContents(previewArea) {
-  const currentHtml = previewArea.innerHTML;
-  let foundPlaceholder = "";
-  let maxLevel = 3;
-
+  const placeholder = previewArea.querySelector('[data-wiki-index]');
   const sidebarToc = document.getElementById('sidebar-toc');
-
-  // Removes any remnants of the previous index.
   if (sidebarToc) {
     sidebarToc.innerHTML = "";
     sidebarToc.classList.remove('has-toc');
   }
-
-  if (currentHtml.includes('[IND-3]')) {
-    foundPlaceholder = '[IND-3]';
-    maxLevel = 3;
-  } else if (currentHtml.includes('[IND-2]')) {
-    foundPlaceholder = '[IND-2]';
-    maxLevel = 2;
-  } else if (currentHtml.includes('[IND]')) {
-    foundPlaceholder = '[IND]';
-    maxLevel = 1;
-  }
-
-  if (!foundPlaceholder) return "";
-
-  if (isTagInsideCode(foundPlaceholder, previewArea)) return "";
+  if (!placeholder) return "";
+  const maxLevel = Number(placeholder.dataset.wikiIndex);
+  if (![1, 2, 3].includes(maxLevel)) return "";
 
   const selectors = [];
 
@@ -174,19 +180,7 @@ function generateTableOfContents(previewArea) {
     </details>
   `;
 
-  const freshHtml = previewArea.innerHTML;
-
-  if (freshHtml.includes(`<p>${foundPlaceholder}</p>`)) {
-    previewArea.innerHTML = freshHtml.replace(
-      `<p>${foundPlaceholder}</p>`,
-      detailsTocHtml
-    );
-  } else {
-    previewArea.innerHTML = freshHtml.replace(
-      foundPlaceholder,
-      detailsTocHtml
-    );
-  }
+  placeholder.outerHTML = detailsTocHtml;
 
   // Sidebar is populated and made visible only if an index exists.
   if (sidebarToc) {
@@ -336,27 +330,7 @@ function getHighestSupportStatus(versionsArray) {
 
 // :::::::::::::: main function
 
-function parseUbuntuVersions(previewArea) {
-  const currentHtml = previewArea.innerHTML;
-  
-  // Intercept tag [UBU XY.ZW AB.CD ...]
-  const versionRegex = /\[UBU\s+([^\]]+)\]/gi;
-
-  // `exec()` searches the given pattern (versionRegex)
-  // into `currentHtml`. It returns `null` if it doesn't find it.
-  // Otherwise it returns an array where:
-  // match[0]: the whole tag like [UBU 24.04 24.10].
-  // match[1]: text inside [UBU ] like "24.04 24.10".
-  const match = versionRegex.exec(currentHtml);
-  
-  if (!match) return; // Exit if there is NO tag.
-  
-  const fullTag = match[0];        // E.g. "[UBU 24.04 26.10]"
-  const versionsString = match[1]; // E.g. "24.04 26.10"
-  
-  // It makes UBU tag not active inside raw text tags (<code>, <pre>).
-  if (isTagInsideCode(fullTag, previewArea)) return;
-
+function renderUbuntuBox(versionsString) {
   // Separating each version and generating an array.
   const rawVersions = versionsString.trim().split(/\s+/);
   // No duplicates creating a set.
@@ -369,7 +343,7 @@ function parseUbuntuVersions(previewArea) {
 
   if (!validation.isValid) {
       // If not valid -> error template.
-      alertBoxHtml = ALERT_TEMPLATES.error(validation.invalidVersion);
+      alertBoxHtml = ALERT_TEMPLATES.error(escapeWikiHtml(validation.invalidVersion));
   } else {
       // Which kind of support (standard/pro).
       const { maxStatus, detailedStatuses } = getHighestSupportStatus(versions);
@@ -392,55 +366,15 @@ function parseUbuntuVersions(previewArea) {
       }
   }
 
-  const freshHtml = previewArea.innerHTML;
-  if (freshHtml.includes(`<p>${fullTag}</p>`)) {
-      previewArea.innerHTML = freshHtml.replace(`<p>${fullTag}</p>`, alertBoxHtml);
-  } else {
-      previewArea.innerHTML = freshHtml.replace(fullTag, alertBoxHtml);
-  }
+  return alertBoxHtml;
 }
 
 // ::::::::::::::::::::::::::::::::::::::
 // ::::::::::::::::::::: LINK TO FORUM ::
 // ::::::::::::::::::::::::::::::::::::::
 
-function parseForumTag(previewArea) {
-  const currentHtml = previewArea.innerHTML;
-  // Intercepts tag FORUM.
-  const forumRegex = /\[FORUM\s+([^\]]+)\]/gi;
-  const match = forumRegex.exec(currentHtml);
-  
-  if (!match) return; // Exit if there's no tag.
-  
-  const fullTag = match[0];
-  let insideContent = match[1].trim();
-  
-  if (isTagInsideCode(fullTag, previewArea)) return;
-  
-  if (insideContent.includes('<a ')) {
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = insideContent;
-    const anchor = tempDiv.querySelector('a');
-    if (anchor) {
-      insideContent = anchor.getAttribute('href').trim();
-    }
-  }
-  
-  let alertBoxHtml = '';
-  
-  // Link validation.
-  if (insideContent.startsWith('http://') || insideContent.startsWith('https://') || insideContent.startsWith('www.')) {
-    const finalUrl = insideContent.startsWith('www.') ? `https://${insideContent}` : insideContent;
-    alertBoxHtml = ALERT_TEMPLATES.forumLink(finalUrl);
-  } else {
-    alertBoxHtml = ALERT_TEMPLATES.forumError();
-  }
-  
-  // Sobstitution into preview.
-  const freshHtml = previewArea.innerHTML;
-  if (freshHtml.includes(`<p>${fullTag}</p>`)) {
-    previewArea.innerHTML = freshHtml.replace(`<p>${fullTag}</p>`, alertBoxHtml);
-  } else {
-    previewArea.innerHTML = freshHtml.replace(fullTag, alertBoxHtml);
-  }
+function renderForumBox(value) {
+  const url = value.startsWith('www.') ? `https://${value}` : value;
+  const valid = /^https?:\/\/[^/\s]/.test(url) && !/[\s\x00-\x1f\x7f"'<>]/.test(url);
+  return valid ? ALERT_TEMPLATES.forumLink(escapeWikiHtml(url)) : ALERT_TEMPLATES.forumError();
 }
