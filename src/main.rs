@@ -54,6 +54,7 @@ async fn main() {
         .route("/~revisione/{number}/{*path}", get(routes::pages::view_revision))
         .route("/~ripristina/{number}/{*path}", get(routes::pages::show_restore_form).post(routes::pages::restore_revision))
         .route("/~diff/{*path}", get(routes::pages::view_diff))
+        .route("/~ModificheRecenti", get(routes::pages::view_recent_changes))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
         .route("/{*path}", get(routes::pages::view_page))

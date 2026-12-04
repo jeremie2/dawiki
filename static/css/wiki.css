@@ -481,3 +481,8 @@ button {
 }
 .restore-panel input::placeholder { color: #aaa; }
 .restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; }
+
+/* Recent changes: keep long paths and comments inside the table. */
+.recent-changes-table { overflow-x: auto; }
+.recent-changes-table table { width: 100%; }
+.recent-changes-table td { overflow-wrap: anywhere; }

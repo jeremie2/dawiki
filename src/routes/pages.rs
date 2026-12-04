@@ -87,6 +87,40 @@ struct RevisionSummary {
     comment: Option<String>,
 }
 
+/// Metadata for the global recent changes list; no Markdown is loaded.
+#[derive(sqlx::FromRow, Serialize)]
+struct RecentChange {
+    path: String,
+    revision_number: i64,
+    author: Option<String>,
+    created_at: String,
+    comment: Option<String>,
+}
+
+/// Shows the latest saved revisions across all public pages.
+pub async fn view_recent_changes(
+    State(state): State<std::sync::Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult {
+    let changes = sqlx::query_as::<_, RecentChange>(
+        "SELECT p.path, r.revision_number, u.nickname AS author, r.created_at, r.comment
+         FROM page_revisions r
+         JOIN pages p ON p.id = r.page_id
+         LEFT JOIN users u ON u.id = r.author_id
+         ORDER BY r.created_at DESC, r.id DESC
+         LIMIT 50",
+    )
+    .fetch_all(&state.database)
+    .await?;
+
+    let user = current_user(&state, &headers).await?;
+    let mut context = Context::new();
+    insert_navigation_context(&mut context, user.as_ref());
+    context.insert("changes", &changes);
+    context.insert("show_recent_changes", &true);
+    render_template(&state.tera, "page_recent_changes.html", context)
+}
+
 /// Lists revisions of a public page, newest first.
 pub async fn view_history(
     State(state): State<std::sync::Arc<AppState>>,

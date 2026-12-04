@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Modifiche recenti - DaWiki{% endblock %}
+{% block page_title %}Modifiche recenti{% endblock %}
+
+{% block content %}
+<article class="wiki-content">
+    {% if changes | length > 0 %}
+        <p>Ultime {{ changes | length }} modifiche (massimo 50).</p>
+        <div class="recent-changes-table">
+            <table>
+                <thead>
+                    <tr><th>Data</th><th>Pagina</th><th>Autore</th><th>Commento</th><th>Azioni</th></tr>
+                </thead>
+                <tbody>
+                    {% for change in changes %}
+                        <tr>
+                            <td><time data-relative-date datetime="{{ change.created_at | replace(from=" ", to="T") }}Z" title="{{ change.created_at }} (UTC)">{{ change.created_at }} (UTC)</time></td>
+                            <td><a href="/{{ change.path }}">{{ change.path }}</a></td>
+                            <td>{{ change.author | default(value="Non disponibile") }}</td>
+                            <td>{{ change.comment | default(value="—") }}</td>
+                            <td>
+                                <a href="/~revisione/{{ change.revision_number }}/{{ change.path }}">Rev. {{ change.revision_number }}</a>
+                                {% if change.revision_number > 1 %}
+                                    · <a href="/~diff/{{ change.path }}?old={{ change.revision_number - 1 }}&amp;new={{ change.revision_number }}">Diff</a>
+                                {% else %}
+                                    · Prima revisione
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p>Nessuna modifica disponibile.</p>
+    {% endif %}
+</article>
+{% endblock %}
