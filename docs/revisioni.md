@@ -153,7 +153,7 @@ Rev. 4 = D            │
 Rev. 5 = B   ◀────────┘  Ripristinata la revisione 2
 ```
 
-Le revisioni 1–4 non vengono riscritte. Se ciao apre la conferma quando la corrente è 4 e bau salva la 5, il controllo `expected_revision = 4` non passa. Ciao deve verificare la nuova situazione e confermare nuovamente. Questo controllo non costituisce ancora un lock dell'editor.
+Le revisioni 1–4 non vengono riscritte. Se ciao apre la conferma quando la corrente è 4 e bau salva la 5, il controllo `expected_revision = 4` non passa. Ciao deve verificare la nuova situazione e confermare nuovamente. Questo controllo è indipendente dal lock dell'editor: il ripristino verifica anche l'assenza di blocchi attivi nella stessa UPDATE.
 
 ## 7. Date e fusi orari
 
@@ -173,4 +173,4 @@ sqlite3 wiki.db "SELECT p.path, r.revision_number, u.nickname, r.created_at, r.c
 
 `cargo test` comprende `comparison_preserves_numbers_and_indentation`, che controlla un diff di tre righe. Per il collaudo manuale creare una pagina, salvarla senza cambiamenti, modificarla, confrontare revisioni e ripristinarne una; verificare autore, commento, date e numero. Provare anche utenti anonimi, pagine protette e una conferma di ripristino diventata obsoleta. Per simulare una data vecchia senza alterare SQLite si può cambiare temporaneamente l'attributo `datetime` con gli strumenti sviluppatore del browser e attendere l'aggiornamento dello script.
 
-Restano da progettare il lock temporaneo dell'editor e il controllo della revisione di partenza al salvataggio ordinario, le ACL di lettura, la moderazione e la rimozione straordinaria di revisioni contenenti dati sensibili. Quest'ultima dovrà considerare anche diff, URL diretti e backup. Non è implementata una cancellazione selettiva delle revisioni. L'attuale prototipo non è destinato alla produzione.
+Il lock temporaneo dell'editor ora protegge anche il salvataggio e il ripristino; per i dettagli e le funzioni ancora da integrare vedi [blocchi_modifica.md](blocchi_modifica.md). Restano inoltre le ACL di lettura, la moderazione e la rimozione straordinaria di revisioni contenenti dati sensibili. Quest'ultima dovrà considerare anche diff, URL diretti e backup. Non è implementata una cancellazione selettiva delle revisioni. L'attuale prototipo non è destinato alla produzione.

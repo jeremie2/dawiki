@@ -149,6 +149,11 @@ pub fn restore_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("restore:{token}")))
 }
 
+/// Derives a CSRF token specific to editor operations.
+pub fn edit_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("edit:{token}")))
+}
+
 /// Resolves the session cookie into an identity and its current role.
 ///
 /// Returns `Ok(None)` when no valid session exists.

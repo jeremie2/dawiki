@@ -1,4 +1,5 @@
 mod app_state;
+mod edit_locks;
 mod error;
 mod html_sanitizer;
 mod markdown;
@@ -49,8 +50,11 @@ async fn main() {
         .route("/~logout", post(routes::auth::logout))
         .route("/~nuova", get(routes::pages::show_create_form))
         .route("/~nuova", post(routes::pages::create_page))
-        .route("/~modifica/{*path}", get(routes::pages::show_edit_form))
-        .route("/~modifica/{*path}", post(routes::pages::update_page))
+        .route("/~modifica/{*path}", get(routes::editing::show_edit_form))
+        .route("/~modifica/{*path}", post(routes::editing::update_page))
+        .route("/~blocco/acquisisci", post(routes::editing::acquire_lock))
+        .route("/~blocco/rinnova", post(routes::editing::renew_lock))
+        .route("/~blocco/rilascia", post(routes::editing::release_lock))
         .route("/~revisione/{number}/{*path}", get(routes::pages::view_revision))
         .route("/~ripristina/{number}/{*path}", get(routes::pages::show_restore_form).post(routes::pages::restore_revision))
         .route("/~diff/{*path}", get(routes::pages::view_diff))

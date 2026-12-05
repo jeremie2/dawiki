@@ -270,3 +270,34 @@
         color: #333;
     }
 }
+
+.edit-lock-status {
+    background-color: var(--panel-background, #1d1e29);
+    color: #fff;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin: 0 0 12px;
+}
+
+.edit-lock-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+#edit-lock-countdown {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.edit-lock-status.lock-warning #edit-lock-countdown {
+    color: #ffc66b;
+    font-weight: bold;
+}
+
+#btn-edit-lock-retry {
+    font: inherit;
+    cursor: pointer;
+}

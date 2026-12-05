@@ -11,6 +11,7 @@ use tera::Context;
 use crate::app_state::AppState;
 use crate::routes::auth::{current_user, restore_form_token, UserRole};
 use crate::error::AppError;
+use crate::edit_locks;
 use crate::markdown::render_markdown;
 use crate::page_path::{normalize_page_path, page_title_from_path};
 
@@ -263,6 +264,10 @@ pub async fn show_restore_form(
     if protection != 0 && !can_edit_protected(user.role) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
+    let mut connection = state.database.acquire().await?;
+    if let Some(lock) = edit_locks::active_lock(&mut connection, page_id).await? {
+        return Ok((StatusCode::CONFLICT, format!("Pagina in modifica da {}. Riprova più tardi.", lock.nickname)).into_response());
+    }
     if number >= current {
         return Ok(Redirect::to(&format!("/~storico/{path}")).into_response());
     }
@@ -323,6 +328,9 @@ pub async fn restore_revision(
             tx.rollback().await?;
             return Ok(Redirect::to(&format!("/~ripristina/{number}/{path}?changed=1")).into_response());
         }
+        if let Some(lock) = edit_locks::active_lock(&mut tx, id).await? {
+            return Ok((StatusCode::CONFLICT, format!("Pagina in modifica da {}. Riprova più tardi.", lock.nickname)).into_response());
+        }
         if !identical {
             return Err(AppError::BadRequest("Ripristino non valido.".into()));
         }
@@ -337,6 +345,7 @@ const RESTORE_SQL: &str = "UPDATE pages SET
     updated_at = CURRENT_TIMESTAMP
     WHERE path = ? AND id = ? AND (is_protected = 0 OR ? = 1)
     AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = pages.id) = ?
+    AND NOT EXISTS (SELECT 1 FROM page_edit_locks WHERE page_id = pages.id AND expires_at > CURRENT_TIMESTAMP)
     AND EXISTS (SELECT 1 FROM page_revisions WHERE page_id = pages.id AND revision_number = ?)
     AND (title <> (SELECT title FROM page_revisions WHERE page_id = pages.id AND revision_number = ?)
          OR markdown <> (SELECT markdown FROM page_revisions WHERE page_id = pages.id AND revision_number = ?))
@@ -542,108 +551,8 @@ pub async fn create_page(
     }
 }
 
-/// Opens the editor after checking page permissions.
-pub async fn show_edit_form(
-    State(state): State<std::sync::Arc<AppState>>,
-    Path(raw_path): Path<String>,
-    headers: HeaderMap,
-) -> AppResult {
-    if current_user(&state, &headers).await?.is_none() {
-        return Ok(Redirect::to("/~login").into_response());
-    }
-    let path = normalize_page_path(&raw_path)
-        .map_err(|error| AppError::BadRequest(error.to_string()))?;
-
-    let page_option = sqlx::query_as::<_, (String, i64)>(
-        "SELECT markdown, is_protected FROM pages WHERE path = ?",
-    )
-    .bind(&path)
-    .fetch_optional(&state.database)
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))?;
-
-    let Some((markdown_content, is_protected)) = page_option else {
-        return Err(AppError::NotFound(format!(
-            "La pagina /{} non esiste.",
-            path
-        )));
-    };
-
-    // Protected pages are editable only by staff and administrators.
-    let user = current_user(&state, &headers).await?.expect("Authentication checked above");
-    if is_protected != 0 && !can_edit_protected(user.role) {
-        return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
-    }
-
-    let mut context = page_editor_context(
-        &format!("Modifica /{path}"),
-        "edit",
-        &path,
-        &markdown_content,
-    );
-    insert_navigation_context(&mut context, Some(&user));
-
-    render_template(&state.tera, "page_editor.html", context)
-}
-
-/// Enforces permissions again when saving changes.
-pub async fn update_page(
-    State(state): State<std::sync::Arc<AppState>>,
-    Path(raw_path): Path<String>,
-    headers: HeaderMap,
-    Json(payload): Json<SavePagePayload>,
-) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
-        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per modificare pagine.").into_response());
-    };
-    let path = normalize_page_path(&raw_path)
-        .map_err(|error| AppError::BadRequest(error.to_string()))?;
-    let comment = normalize_revision_comment(&payload.comment)?;
-    let protected_editor = can_edit_protected(user.role);
-    let mut tx = state.database.begin().await?;
-
-    // Start with a write statement: SQLite serializes writers. The permission
-    // and content checks happen against the same row that is being updated.
-    let changed_id = sqlx::query_scalar::<_, i64>(
-        "UPDATE pages SET markdown = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE path = ? AND (is_protected = 0 OR ? = 1) AND markdown <> ?
-         RETURNING id",
-    )
-    .bind(&payload.markdown)
-    .bind(&path)
-    .bind(protected_editor)
-    .bind(&payload.markdown)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    if let Some(page_id) = changed_id {
-        append_revision(&mut tx, page_id, user.id, comment).await?;
-    } else {
-        // No updated row can mean missing page, denied permission, or no change.
-        let protection = sqlx::query_scalar::<_, i64>(
-            "SELECT is_protected FROM pages WHERE path = ?",
-        )
-        .bind(&path)
-        .fetch_optional(&mut *tx)
-        .await?;
-        match protection {
-            None => return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path))),
-            Some(value) if value != 0 && !protected_editor => {
-                return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
-            }
-            Some(_) => {} // Identical content: keep the revision and timestamp unchanged.
-        }
-    }
-    tx.commit().await?;
-
-    Ok(Json(SavePageResponse {
-        redirect_url: format!("/{path}"),
-    })
-    .into_response())
-}
-
 /// Normalizes optional plain-text comments and enforces the limit on the server.
-fn normalize_revision_comment(comment: &str) -> Result<Option<&str>, AppError> {
+pub(super) fn normalize_revision_comment(comment: &str) -> Result<Option<&str>, AppError> {
     let comment = comment.trim();
     if comment.encode_utf16().count() > 250 || comment.contains('\r') || comment.contains('\n') {
         return Err(AppError::BadRequest("Il commento deve essere su una sola riga e non superare 250 caratteri.".to_string()));
@@ -652,7 +561,7 @@ fn normalize_revision_comment(comment: &str) -> Result<Option<&str>, AppError> {
 }
 
 /// Copies the current page into its next numbered revision inside the caller's transaction.
-async fn append_revision(
+pub(super) async fn append_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     page_id: i64,
     author_id: i64,
@@ -726,7 +635,7 @@ fn page_view_context(
 }
 
 /// Builds the Markdown editor context.
-fn page_editor_context(
+pub(super) fn page_editor_context(
     heading: &str,
     mode: &str,
     path: &str,
@@ -742,7 +651,7 @@ fn page_editor_context(
 }
 
 /// Renders a Tera template as an HTTP response.
-fn render_template(
+pub(super) fn render_template(
     tera: &tera::Tera,
     template_name: &str,
     context: Context,
@@ -754,7 +663,7 @@ fn render_template(
 }
 
 /// Staff and administrators may edit pages marked as protected.
-fn can_edit_protected(role: UserRole) -> bool {
+pub(super) fn can_edit_protected(role: UserRole) -> bool {
     matches!(role, UserRole::Staff | UserRole::Admin)
 }
 

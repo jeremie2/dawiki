@@ -1,0 +1,206 @@
+//! HTTP handlers for existing-page editing and temporary edit leases.
+
+use std::sync::Arc;
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Redirect},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path};
+use super::{
+    auth::{current_user, edit_form_token},
+    pages::{
+        append_revision, can_edit_protected, insert_navigation_context,
+        normalize_revision_comment, page_editor_context, render_template,
+        AppResult, SavePageResponse,
+    },
+};
+
+/// The GET is read-only. The browser explicitly requests a lease via POST.
+pub async fn show_edit_form(
+    State(state): State<Arc<AppState>>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/~login").into_response());
+    };
+    let path = normalize_page_path(&raw_path)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        "SELECT p.id, p.markdown, p.is_protected,
+                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
+         FROM pages p WHERE p.path = ?",
+    )
+    .bind(&path)
+    .fetch_optional(&state.database)
+    .await?;
+    let Some((page_id, markdown, protection, base_revision)) = row else {
+        return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
+    };
+    if protection != 0 && !can_edit_protected(user.role) {
+        return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
+    }
+
+    let mut context = page_editor_context(&format!("Modifica /{path}"), "edit", &path, &markdown);
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("edit_page_id", &page_id);
+    context.insert("edit_base_revision", &base_revision);
+    context.insert("edit_csrf", &edit_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
+    let mut response = render_template(&state.tera, "page_editor.html", context)?;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+pub struct AcquireRequest {
+    page_id: i64,
+    base_revision: i64,
+    csrf: String,
+}
+
+#[derive(Serialize)]
+struct LockResponse {
+    token: String,
+    base_revision: i64,
+    expires_at: String,
+    duration_seconds: u64,
+}
+
+/// Reserves the exact revision loaded by the browser.
+pub async fn acquire_lock(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<AcquireRequest>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if edit_form_token(&headers).as_deref() != Some(request.csrf.as_str()) {
+        return Ok((StatusCode::FORBIDDEN, "Sessione non valida. Riapri l’editor.").into_response());
+    }
+    let mut connection = state.database.acquire().await?;
+    match edit_locks::acquire(&mut connection, request.page_id, user.id, request.base_revision).await? {
+        Some(lease) => Ok(Json(LockResponse {
+            token: lease.token,
+            base_revision: lease.base_revision,
+            expires_at: lease.expires_at,
+            duration_seconds: edit_locks::LOCK_DURATION_SECONDS,
+        }).into_response()),
+        None => {
+            let message = match edit_locks::active_lock(&mut connection, request.page_id).await? {
+                Some(lock) => format!("Pagina in modifica da {}. Scadenza del blocco: {} UTC. Riprova più tardi.", lock.nickname, lock.expires_at),
+                None => "Impossibile acquisire il blocco: la pagina, la revisione o i permessi sono cambiati. Riapri l’editor.".into(),
+            };
+            Ok((StatusCode::CONFLICT, message).into_response())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LeaseRequest {
+    page_id: i64,
+    token: String,
+    csrf: String,
+}
+
+#[derive(Serialize)]
+struct RenewalResponse {
+    expires_at: String,
+    duration_seconds: u64,
+}
+
+/// Renews only a live lease belonging to the authenticated editor.
+pub async fn renew_lock(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<LeaseRequest>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Sessione scaduta. Conserva il testo prima di riaprire l’editor.").into_response());
+    };
+    if edit_form_token(&headers).as_deref() != Some(request.csrf.as_str()) {
+        return Ok((StatusCode::FORBIDDEN, "Sessione non valida. Conserva il testo prima di riaprire l’editor.").into_response());
+    }
+    let mut connection = state.database.acquire().await?;
+    match edit_locks::renew(&mut connection, request.page_id, user.id, &request.token).await? {
+        Some(expires_at) => Ok(Json(RenewalResponse {
+            expires_at,
+            duration_seconds: edit_locks::LOCK_DURATION_SECONDS,
+        }).into_response()),
+        None => Ok((StatusCode::CONFLICT, "Blocco scaduto o non più valido. Puoi tentare di riacquisirlo senza perdere il testo.").into_response()),
+    }
+}
+
+/// Cancel is idempotent and cannot release another editor's lease.
+pub async fn release_lock(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<LeaseRequest>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if edit_form_token(&headers).as_deref() != Some(request.csrf.as_str()) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let mut connection = state.database.acquire().await?;
+    edit_locks::release(&mut connection, request.page_id, user.id, &request.token).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+pub struct EditPagePayload {
+    markdown: String,
+    #[serde(default)]
+    comment: String,
+    page_id: i64,
+    base_revision: i64,
+    token: String,
+    csrf: String,
+}
+
+/// A successful save consumes its lease, even when the text is unchanged.
+pub async fn update_page(
+    State(state): State<Arc<AppState>>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<EditPagePayload>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per modificare pagine.").into_response());
+    };
+    if edit_form_token(&headers).as_deref() != Some(payload.csrf.as_str()) {
+        return Ok((StatusCode::FORBIDDEN, "Sessione non valida. Conserva il testo e riapri l’editor.").into_response());
+    }
+    let path = normalize_page_path(&raw_path)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let comment = normalize_revision_comment(&payload.comment)?;
+    let mut tx = state.database.begin().await?;
+
+    // This DELETE is the first write. SQLite serializes competing writers.
+    let Some(page_id) = edit_locks::consume_for_save(
+        &mut tx, payload.page_id, user.id, &payload.token, payload.base_revision, &path,
+    ).await? else {
+        return Ok((StatusCode::CONFLICT, "Blocco scaduto o non valido, revisione cambiata o permessi revocati. Il testo non è stato salvato. Puoi tentare di riacquisire il blocco senza ricaricare la pagina.").into_response());
+    };
+
+    let result = sqlx::query(
+        "UPDATE pages SET markdown = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND markdown <> ?",
+    )
+    .bind(&payload.markdown)
+    .bind(page_id)
+    .bind(&payload.markdown)
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 1 {
+        append_revision(&mut tx, page_id, user.id, comment).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())
+}

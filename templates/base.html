@@ -63,11 +63,8 @@
                     {% if page_actions_visible %}
                         {% if show_history %}
                             <a href="{{ page_url }}">Visualizza pagina</a>
-                        {% else %}
-                            <a href="{{ history_url }}">Revisioni</a>
                         {% endif %}
                         <a href="{{ source_url }}" target="_blank" rel="noopener">Mostra sorgente</a>
-                        <a href="/ModificheRecenti">Modifiche recenti</a>
                     {% endif %}
                     {% if show_revision and restore_url %}
                         <a href="{{ restore_url }}">Ripristina revisione</a>
@@ -76,6 +73,12 @@
                         <a href="{{ edit_url }}">Modifica</a>
                     {% elif not authenticated and not show_revision and not show_diff and not show_recent_changes %}
                         <a href="/~login">Accedi per modificare</a>
+                    {% endif %}
+                    {% if page_actions_visible %}
+                        {% if not show_history %}
+                            <a href="{{ history_url }}">Revisioni</a>
+                        {% endif %}
+                        <a href="/ModificheRecenti">Modifiche recenti</a>
                     {% endif %}
                     {% if authenticated %}<a href="/~nuova">Nuova pagina</a>{% endif %}
                 </nav>
@@ -87,7 +90,7 @@
             {% block breadcrumb %}
                 <a href="/">Home</a>
             {% endblock breadcrumb %}
-        </nav>
+    </nav>
     {% endblock breadcrumb_area %}
 </div>
 

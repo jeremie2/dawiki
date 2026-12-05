@@ -27,6 +27,7 @@ updatePreview();
 // :::::::::::::::::::::: HELPER FOR INPUT WITH UNDO (Ctrl+z)
 
 function execInsert(newText, start, end) {
+  if (markdownInput.readOnly) return;
   markdownInput.setSelectionRange(start, end);
   try {
     document.execCommand('insertText', false, newText);
@@ -337,9 +338,15 @@ function hasUnsavedChanges() {
         document.getElementById("revision-comment").value !== initialComment;
 }
 
-document.getElementById("btn-cancel").addEventListener("click", () => {
+document.getElementById("btn-cancel").addEventListener("click", async () => {
     if (saving) return;
     if (hasUnsavedChanges() && !window.confirm("Abbandonare le modifiche non salvate?")) return;
+    if (editLease) {
+        saving = true;
+        document.getElementById("btn-cancel").disabled = true;
+        document.getElementById("btn-save").disabled = true;
+        await editLease.release();
+    }
     window.location.href = editorForm.dataset.mode === "edit"
         ? "/" + initialPath.split("/").map(encodeURIComponent).join("/")
         : "/";
@@ -377,11 +384,17 @@ async function savePage() {
     const form = document.getElementById("page-editor-form");
     const isEdit = form.dataset.mode === "edit";
 
+    if (isEdit) {
+        if (!editLease.beginSave()) return;
+        Object.assign(payload, editLease.credentials());
+    }
+
     const url = isEdit
         ? `/~modifica/${encodeURIComponent(pagePath)}`
         : "/~nuova";
 
     saving = true;
+    let saved = false;
     document.getElementById("btn-save").disabled = true;
     document.getElementById("btn-cancel").disabled = true;
     try {
@@ -407,6 +420,9 @@ async function savePage() {
             } else if (contentType.includes("text/plain")) {
                 message = await response.text();
             }
+            if (isEdit && [401, 403, 409].includes(response.status)) {
+                editLease.invalidate(message || "Blocco non valido. Prova a riacquisirlo senza ricaricare la pagina.");
+            }
             alert(message || `Errore durante il salvataggio (HTTP ${response.status}).`);
             return;
         }
@@ -416,14 +432,19 @@ async function savePage() {
             alert("Risposta del server non valida.");
             return;
         }
+        saved = true;
         window.location.href = result.redirect_url;
     } catch (error) {
         console.error(error);
         alert("Impossibile contattare il server.");
     } finally {
         saving = false;
-        document.getElementById("btn-save").disabled = false;
-        document.getElementById("btn-cancel").disabled = false;
+        if (editLease) {
+            editLease.finishSave(saved);
+        } else {
+            document.getElementById("btn-save").disabled = false;
+            document.getElementById("btn-cancel").disabled = false;
+        }
     }
 }
 

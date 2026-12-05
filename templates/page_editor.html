@@ -17,6 +17,7 @@
     <script src="/static/js/purify.min.js"></script>
     <script src="/static/js/prism.js"></script>
     <script src="/static/js/custom_tags.js"></script>
+    <script src="/static/js/edit_lock.js" defer></script>
     <script src="/static/js/editor_n_buttons.js" defer></script>
 {% endblock head %}
 
@@ -25,7 +26,20 @@
     id="page-editor-form"
     data-mode="{{ mode }}"
     data-page-path="{{ path }}"
+    {% if mode == "edit" %}
+    data-page-id="{{ edit_page_id }}"
+    data-base-revision="{{ edit_base_revision }}"
+    data-csrf="{{ edit_csrf }}"
+    {% endif %}
 >
+    {% if mode == "edit" %}
+    <div class="edit-lock-status">
+        <span id="edit-lock-status" role="status" aria-live="polite">Acquisizione del blocco di modifica…</span>
+        <span id="edit-lock-countdown" hidden aria-hidden="true"></span>
+        <button type="button" id="btn-edit-lock-retry" hidden>Riacquisisci blocco</button>
+    </div>
+    <noscript>È necessario JavaScript per acquisire il blocco di modifica.</noscript>
+    {% endif %}
     {% if mode == "create" %}
     <div class="editor-path-field">
     <label for="page-path">Percorso della pagina</label>
@@ -48,39 +62,40 @@
 </div>
 
 <div class="push push-document">
-    <button type="button" id="btn-h1" title="Paragrafo">Par 1</button>
-    <button type="button" id="btn-h2" title="Sottoparagrafo">Par 2</button>
-    <button type="button" id="btn-h3" title="Sottosottoparagrafo">Par 3</button>
-    <button type="button" id="btn-note" title="Nota">📝</button>
-    <button type="button" id="btn-tip" title="Suggerimento">💡</button>
-    <button type="button" id="btn-warning" title="Avviso">⚠️</button>
-    <button type="button" id="btn-menu-1" title="Indice fino al primo livello">Ind 1</button>
-    <button type="button" id="btn-menu-2" title="Indice fino al secondo livello">Ind 2</button>
-    <button type="button" id="btn-menu-3" title="Indice fino al terzo livello">Ind 3</button>
-    <button type="button" id="btn-link-forum" title="Link al forum">Forum</button>
-    <button type="button" id="btn-ubu-version" title="Versioni di Ubuntu">Ubu versioni</button>
+    <button type="button" id="btn-h1" {% if mode == "edit" %}disabled{% endif %} title="Paragrafo">Par 1</button>
+    <button type="button" id="btn-h2" {% if mode == "edit" %}disabled{% endif %} title="Sottoparagrafo">Par 2</button>
+    <button type="button" id="btn-h3" {% if mode == "edit" %}disabled{% endif %} title="Sottosottoparagrafo">Par 3</button>
+    <button type="button" id="btn-note" {% if mode == "edit" %}disabled{% endif %} title="Nota">📝</button>
+    <button type="button" id="btn-tip" {% if mode == "edit" %}disabled{% endif %} title="Suggerimento">💡</button>
+    <button type="button" id="btn-warning" {% if mode == "edit" %}disabled{% endif %} title="Avviso">⚠️</button>
+    <button type="button" id="btn-menu-1" {% if mode == "edit" %}disabled{% endif %} title="Indice fino al primo livello">Ind 1</button>
+    <button type="button" id="btn-menu-2" {% if mode == "edit" %}disabled{% endif %} title="Indice fino al secondo livello">Ind 2</button>
+    <button type="button" id="btn-menu-3" {% if mode == "edit" %}disabled{% endif %} title="Indice fino al terzo livello">Ind 3</button>
+    <button type="button" id="btn-link-forum" {% if mode == "edit" %}disabled{% endif %} title="Link al forum">Forum</button>
+    <button type="button" id="btn-ubu-version" {% if mode == "edit" %}disabled{% endif %} title="Versioni di Ubuntu">Ubu versioni</button>
 </div>
 
 <div class="push push-text">
-    <button type="button" id="btn-bold" title="Grassetto"><b>B</b></button>
-    <button type="button" id="btn-italic" title="Corsivo"><b><i>i</i></b></button>
-    <button type="button" id="btn-tt" title="Larghezza fissa"><tt>tt</tt></button>
-    <button type="button" id="btn-codeblock" title="Blocco codice"><b>&lt;</b><b>&gt;</b></button>
-    <button type="button" id="btn-link" title="Link">🔗</button>
-    <button type="button" id="btn-br" title="A capo"><b>br</b></button>
-    <button type="button" id="btn-bullet" title="Elenco puntato">:=</button>
-    <button type="button" id="btn-num" title="Elenco numerato">:1</button>
-    <button type="button" id="btn-comment" title="Commento">&lt;--</button>
-    <button type="button" id="btn-quote" title="Citazione"><b>"</b> <b>"</b></button>
-    <button type="button" id="btn-anchor" title="Anchor">⚓</button>
-    <button type="button" id="btn-table" title="Tabella">🪟</button>
-    <button type="button" id="btn-img" title="Immagine">🖼️</button>
+    <button type="button" id="btn-bold" {% if mode == "edit" %}disabled{% endif %} title="Grassetto"><b>B</b></button>
+    <button type="button" id="btn-italic" {% if mode == "edit" %}disabled{% endif %} title="Corsivo"><b><i>i</i></b></button>
+    <button type="button" id="btn-tt" {% if mode == "edit" %}disabled{% endif %} title="Larghezza fissa"><tt>tt</tt></button>
+    <button type="button" id="btn-codeblock" {% if mode == "edit" %}disabled{% endif %} title="Blocco codice"><b>&lt;</b><b>&gt;</b></button>
+    <button type="button" id="btn-link" {% if mode == "edit" %}disabled{% endif %} title="Link">🔗</button>
+    <button type="button" id="btn-br" {% if mode == "edit" %}disabled{% endif %} title="A capo"><b>br</b></button>
+    <button type="button" id="btn-bullet" {% if mode == "edit" %}disabled{% endif %} title="Elenco puntato">:=</button>
+    <button type="button" id="btn-num" {% if mode == "edit" %}disabled{% endif %} title="Elenco numerato">:1</button>
+    <button type="button" id="btn-comment" {% if mode == "edit" %}disabled{% endif %} title="Commento">&lt;--</button>
+    <button type="button" id="btn-quote" {% if mode == "edit" %}disabled{% endif %} title="Citazione"><b>"</b> <b>"</b></button>
+    <button type="button" id="btn-anchor" {% if mode == "edit" %}disabled{% endif %} title="Anchor">⚓</button>
+    <button type="button" id="btn-table" {% if mode == "edit" %}disabled{% endif %} title="Tabella">🪟</button>
+    <button type="button" id="btn-img" {% if mode == "edit" %}disabled{% endif %} title="Immagine">🖼️</button>
 </div>
 
 <div id="editor-wrapper" class="editor-container split-view">
     <textarea
         id="markdown-input"
         name="markdown"
+        {% if mode == "edit" %}readonly{% endif %}
         placeholder="Scrivi qui in Markdown..."
     >{{ markdown }}</textarea>
 
@@ -93,12 +108,12 @@
 <div class="editor-actions">
     <div class="revision-comment-field">
         <label for="revision-comment">Commento alla modifica (facoltativo)</label>
-        <input type="text" id="revision-comment" name="comment" maxlength="250"
+        <input type="text" id="revision-comment" name="comment" maxlength="250" {% if mode == "edit" %}readonly{% endif %}
                placeholder="Es. Corretto un collegamento" autocomplete="off">
     </div>
     <div class="editor-action-buttons">
-        <button type="button" id="btn-cancel">Annulla</button>
-        <button type="button" id="btn-save">💾 Salva pagina</button>
+        <button type="button" id="btn-cancel" {% if mode == "edit" %}disabled{% endif %}>Annulla</button>
+        <button type="button" id="btn-save" {% if mode == "edit" %}disabled{% endif %}>💾 Salva pagina</button>
     </div>
 </div>
 
