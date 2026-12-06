@@ -47,13 +47,13 @@ Le pagine già presenti ricevono una revisione 1 con il loro `updated_at` e auto
 I principali handler si trovano in `src/routes/pages.rs`. L'editor (`static/js/editor_n_buttons.js`) invia un JSON deserializzato da `SavePagePayload`:
 
 ```json
-{"path":"Hardware/Video","markdown":"## Introduzione\nTesto","comment":"Aggiornata la guida"}
+{"path":"Hardware/Video","markdown":"## Introduzione\nTesto","comment":"Aggiornata la guida","metadata":{"versions":["24.04"],"forum_url":""}}
 ```
 
 `#[serde(default)]` permette di omettere il commento. `normalize_revision_comment()` elimina gli spazi alle estremità, restituisce `None` per un testo vuoto e rifiuta commenti multilinea o superiori a 250 unità UTF-16 (come il limite HTML; alcuni emoji occupano due unità).
 
-Il JSON può includere anche l'oggetto facoltativo `metadata`: quando manca,
-la modifica conserva le informazioni correnti. Vedi [metadati.md](metadati.md).
+L'editor invia anche l'oggetto `metadata`, che rimane facoltativo per i
+client precedenti: quando manca, la modifica conserva le informazioni correnti. Vedi [metadati.md](metadati.md).
 
 `create_page()` inserisce la pagina e i metadati eventuali, poi chiama
 `append_revision()` usando l'id appena creato. `update_page()` (in

@@ -57,7 +57,7 @@ const editLease = (() => {
     function render() {
         if (token && !saving && remaining() <= 0) {
             token = null;
-            message = "Blocco scaduto. Il testo è ancora qui: prova a riacquisirlo.";
+            message = "Blocco scaduto. Il testo e i metadati sono ancora qui: prova a riacquisirlo.";
             networkWarning = "";
         }
 
@@ -71,6 +71,7 @@ const editLease = (() => {
         markdown.readOnly = !editable;
         comment.readOnly = !editable;
         formatButtons.forEach(button => button.disabled = !editable);
+        guideMetadata.setEditable(editable);
 
         countdown.hidden = !active;
         if (active) {
@@ -245,7 +246,7 @@ const editLease = (() => {
     };
 
     // Only deliberate editor interactions count, not an idle open tab.
-    for (const event of ["input", "keydown", "pointerdown", "wheel"]) {
+    for (const event of ["input", "change", "keydown", "pointerdown", "wheel"]) {
         form.addEventListener(event, noteActivity);
     }
 

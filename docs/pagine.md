@@ -6,12 +6,12 @@ Markdown e metadati editoriali sono i dati persistenti. L'anteprima JavaScript n
 
 ```text
 Editor -> marked + tag speciali + DOMPurify -> anteprima locale
-       -> JSON { path, markdown, comment, metadata?, ... } -> Axum -> SQLite
+       -> JSON { path, markdown, comment, metadata, ... } -> Axum -> SQLite
 SQLite -> render_markdown() -> HTML + indice -> Tera -> pagina
        -> escaping Tera -> sorgente letterale
 ```
 
-`savePage()` invia il percorso, il testo e il commento facoltativo. `SavePagePayload` deserializza questi campi per la creazione. Per la modifica, `EditPagePayload` in `src/routes/editing.rs` riceve anche id della pagina, revisione di partenza, token del blocco e CSRF. Il backend accetta anche un oggetto facoltativo `metadata`, che il vecchio editor non invia ancora (vedi [metadati.md](metadati.md)). Le route verificano autenticazione e, in modifica, protezione della pagina e validità del blocco. Il titolo della nuova pagina deriva dall'ultimo segmento del percorso. I parametri SQL sono associati con `.bind()`, non concatenati alla query.
+`savePage()` invia il percorso, il testo, il commento facoltativo e l'oggetto dei metadati. `SavePagePayload` deserializza questi campi per la creazione. Per la modifica, `EditPagePayload` in `src/routes/editing.rs` riceve anche id della pagina, revisione di partenza, token del blocco e CSRF. Il pannello dei metadati invia sempre `metadata` con versioni e URL del forum, anche se vuoti. Il backend accetta ancora richieste che omettono l'oggetto per compatibilità (vedi [metadati.md](metadati.md)). Le route verificano autenticazione e, in modifica, protezione della pagina e validità del blocco. Il titolo della nuova pagina deriva dall'ultimo segmento del percorso. I parametri SQL sono associati con `.bind()`, non concatenati alla query.
 
 ## Lettura e rendering
 

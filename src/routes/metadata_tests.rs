@@ -6,7 +6,7 @@ use axum::{
     body::to_bytes,
     extract::{Form, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     Json,
 };
 use serde_json::{json, Value};
@@ -212,7 +212,7 @@ async fn metadata_only_edits_diff_and_restore_are_revisioned() {
 async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
     let state = fixture().await;
     let invalid = metadata(&["99.99"], "");
-    assert!(matches!(create(&state, "Prova", Some(invalid.clone())).await, Err(AppError::BadRequest(_))));
+    assert!(matches!(create(&state, "Prova", Some(invalid.clone())).await, Err(AppError::InvalidMetadata(_))));
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages").fetch_one(&state.database).await.unwrap();
     assert_eq!(count, 0);
     assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
@@ -222,8 +222,8 @@ async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
     let valid = metadata(&["24.04"], "https://forum.ubuntu-it.org/viewtopic.php?t=620826");
     assert_eq!(save(&state, 1, 2, 1, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::CONFLICT);
     assert_eq!(save(&state, 1, 1, 2, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::CONFLICT);
-    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(invalid)).await, Err(AppError::BadRequest(_))));
-    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(metadata(&[], "https://evil.test/viewtopic.php?t=1"))).await, Err(AppError::BadRequest(_))));
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(invalid)).await, Err(AppError::InvalidMetadata(_))));
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(metadata(&[], "https://evil.test/viewtopic.php?t=1"))).await, Err(AppError::InvalidMetadata(_))));
 
     // Force a database error at the last snapshot write, after updating current state.
     sqlx::query(
@@ -293,4 +293,43 @@ fn supplied_metadata_requires_both_fields() {
     assert!(serde_json::from_value::<page_metadata::MetadataInput>(
         json!({"versions": [], "forum_url": ""})
     ).is_ok());
+}
+
+
+#[tokio::test]
+async fn editor_shows_empty_or_preselected_metadata_without_acquiring_a_lock() {
+    let state = fixture().await;
+    let create_html = html(pages::show_create_form(State(state.clone()), headers(1)).await.unwrap()).await;
+    assert!(create_html.contains("Informazioni sulla guida"));
+    assert!(create_html.contains(r#"data-release-support="previous""#));
+    assert!(create_html.contains("metadata-forum-url"));
+    assert!(!create_html.lines().any(|line| line.contains(r#"name="ubuntu_versions""#) && line.contains(" checked")));
+    assert!(create(&state, "Prova", Some(metadata(
+        &["4.10", "24.04"], "https://forum.ubuntu-it.org/viewtopic.php?f=46&t=620826",
+    ))).await.unwrap().status().is_success());
+
+    let response = editing::show_edit_form(
+        State(state.clone()), Path("Prova".into()), headers(1),
+    ).await.unwrap();
+    assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap().to_str().unwrap(), "no-store");
+    let edit_html = html(response).await;
+    for version in ["4.10", "24.04"] {
+        let line = edit_html.lines().find(|line| line.contains(r#"name="ubuntu_versions""#)
+            && line.contains(format!(r#"value="{version}""#).as_str())).unwrap();
+        assert!(line.contains(" checked") && line.contains(" disabled"));
+    }
+    assert!(edit_html.lines().any(|line| line.contains(r#"name="ubuntu_versions""#) && line.contains(r#"value="4.10""#)
+        && line.contains(r#"data-release-support="previous""#)));
+    assert!(edit_html.contains("620826"));
+    assert!(edit_html.contains(r#"data-base-revision="1""#));
+    let locks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_edit_locks")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(locks, 0);
+}
+
+#[test]
+fn metadata_errors_are_readable_by_the_json_editor() {
+    let response = AppError::InvalidMetadata("Indirizzo non valido.".into()).into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/plain"));
 }

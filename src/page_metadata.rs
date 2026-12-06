@@ -123,6 +123,57 @@ impl PageMetadata {
     }
 }
 
+/// Renderable options, grouped by the server's current support policy.
+#[derive(Serialize)]
+pub struct EditorRelease {
+    version: String,
+    is_lts: bool,
+    checked: bool,
+}
+
+#[derive(Serialize)]
+pub struct EditorMetadata {
+    supported: Vec<EditorRelease>,
+    previous: Vec<EditorRelease>,
+    previous_selected: usize,
+    forum_url: String,
+}
+
+impl EditorMetadata {
+    pub async fn load(
+        connection: &mut SqliteConnection,
+        metadata: &PageMetadata,
+    ) -> Result<Self, AppError> {
+        let catalog = load_catalog(connection).await?;
+        Self::from_catalog(catalog, metadata)
+    }
+
+    fn from_catalog(catalog: Vec<UbuntuRelease>, metadata: &PageMetadata) -> Result<Self, AppError> {
+        // Never silently drop an already selected version if the catalog is
+        // unexpectedly incomplete (for example because the clock went back).
+        if metadata.versions().iter().any(|version| !catalog.iter().any(|r| &r.version == version)) {
+            return Err(AppError::Internal("Il catalogo Ubuntu non contiene tutte le versioni selezionate.".into()));
+        }
+        let mut supported = Vec::new();
+        let mut previous = Vec::new();
+        let mut previous_selected = 0;
+        for release in catalog.into_iter().rev() {
+            let checked = metadata.versions().contains(&release.version);
+            let option = EditorRelease { version: release.version, is_lts: release.is_lts, checked };
+            if release.standard_supported {
+                supported.push(option);
+            } else {
+                if checked { previous_selected += 1; }
+                previous.push(option);
+            }
+        }
+        Ok(Self {
+            supported, previous, previous_selected,
+            forum_url: metadata.forum_url().unwrap_or_default(),
+        })
+    }
+}
+
 /// A supplied object replaces the whole editorial metadata set.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,10 +187,10 @@ impl MetadataInput {
         let catalog = load_catalog(connection).await?;
         PageMetadata::from_input(&self.versions, &self.forum_url, &catalog)
             .map_err(|error| match error {
-                MetadataError::UnknownVersion(_) => AppError::BadRequest(
+                MetadataError::UnknownVersion(_) => AppError::InvalidMetadata(
                     "Una delle versioni Ubuntu selezionate non è presente nel catalogo.".into(),
                 ),
-                MetadataError::InvalidForumUrl => AppError::BadRequest(
+                MetadataError::InvalidForumUrl => AppError::InvalidMetadata(
                     "Inserisci un indirizzo HTTPS valido di una discussione del forum ubuntu-it.".into(),
                 ),
             })
@@ -314,6 +365,33 @@ mod tests {
 
     fn versions(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn editor_groups_preserve_selected_versions_when_support_ends() {
+        let pool = database().await;
+        let mut connection = pool.acquire().await.unwrap();
+        let before = load_catalog_on(&mut connection, Some("2026-07-08")).await.unwrap();
+        let draft = PageMetadata::from_input(
+            &versions(&["25.10", "4.10"]),
+            "https://forum.ubuntu-it.org/viewtopic.php?f=46&t=620826",
+            &before,
+        ).unwrap();
+        let options = EditorMetadata::from_catalog(before, &draft).unwrap();
+        assert!(options.supported.iter().any(|r| r.version == "25.10" && r.checked));
+        assert_eq!(options.previous_selected, 1);
+        assert_eq!(options.forum_url, "https://forum.ubuntu-it.org/viewtopic.php?t=620826");
+
+        let after = load_catalog_on(&mut connection, Some("2026-07-09")).await.unwrap();
+        let options = EditorMetadata::from_catalog(after.clone(), &draft).unwrap();
+        assert!(!options.supported.iter().any(|r| r.version == "25.10"));
+        assert!(options.previous.iter().any(|r| r.version == "25.10" && r.checked));
+        assert_eq!(options.previous_selected, 2);
+        let empty = EditorMetadata::from_catalog(after, &PageMetadata::default()).unwrap();
+        assert_eq!(empty.previous_selected, 0);
+        assert!(empty.supported.iter().chain(&empty.previous).all(|r| !r.checked));
+        assert!(empty.forum_url.is_empty());
+        assert!(EditorMetadata::from_catalog(vec![], &draft).is_err());
     }
 
     #[test]

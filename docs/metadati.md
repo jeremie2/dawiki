@@ -1,8 +1,9 @@
-# Metadati di pagina — Step 1 e Step 2
+# Metadati di pagina — Step 1, Step 2 e Step 3
 
 Il primo step ha definito il modello dati e le regole di validazione.
 Il secondo integra i metadati nella creazione, modifica, lettura e nel ciclo
-delle revisioni. Non ci sono nuove migrazioni. L'editor, il parser dei tag
+delle revisioni. Il terzo aggiunge i controlli nell'editor di creazione e
+modifica. Non ci sono nuove migrazioni dopo lo Step 1. Il parser dei tag
 speciali e il layout della pagina corrente rimangono invariati; la vista
 storica e il diff mostrano già le informazioni strutturate.
 
@@ -110,6 +111,8 @@ alcuna connessione al forum.
   `PartialEq/Eq` confrontano soltanto i valori editoriali, quindi non rilevano
   differenze dovute all'ordine, a duplicati, al parametro f o al passare del tempo.
 - `GuideSupport`, che classifica le selezioni per la futura interfaccia.
+- `EditorMetadata`, che raggruppa il catalogo per supporto standard e
+  versioni precedenti e conserva le selezioni e il link canonico.
 
 Il modulo è ora richiamato dalle route; solo la classificazione del supporto
 per la futura barra rimane in attesa di utilizzo.
@@ -132,8 +135,8 @@ oltre ai campi già esistenti. Ad esempio, un JSON di creazione:
 ```
 
 - Se `metadata` è omesso (o NULL nel JSON), una creazione parte senza metadati;
-  una modifica conserva quelli correnti. È così che il vecchio editor continua
-  a funzionare senza perdere informazioni.
+  una modifica conserva quelli correnti. Resta così compatibile con i client
+  precedenti senza perdere informazioni.
 - Se l'oggetto è presente, **entrambi** i campi sono obbligatori e sostituiscono
   l'insieme precedente. `{"versions":[],"forum_url":""}` rimuove tutto.
 - `MetadataInput::validate()` consulta il catalogo e normalizza i valori;
@@ -141,9 +144,36 @@ oltre ai campi già esistenti. Ad esempio, un JSON di creazione:
 - I campi non previsti dentro `metadata` vengono rifiutati. Lo stato del
   supporto, l'ID forum e l'autore non sono decisi dal client.
 
-Il form dello Step 3 invierà questo oggetto; non è ancora visibile nell'editor.
+Il form dello Step 3 invia sempre questo oggetto, anche quando entrambi
+i valori sono vuoti.
 Non modificare direttamente le associazioni in SQLite: il normale processo
 di salvataggio è l'unico che mantiene pagina e storico sincronizzati.
+
+## Pannello nell'editor
+
+Il pannello «Informazioni sulla guida» è disponibile nella creazione e modifica:
+
+- Le release in supporto standard sono immediatamente visibili, le precedenti
+  sono in un elenco espandibile con il numero delle selezioni. Entrambi i gruppi
+  sono ordinati dalla release più recente e distinguono le LTS.
+- Le versioni già selezionate sono preselezionate anche se sono diventate
+  precedenti. La chiusura dell'elenco non ne modifica i valori.
+- Il campo facoltativo del forum è precompilato con l'URL canonico. Il browser
+  controlla la sintassi URL e il server applica tutte le regole del modulo Rust.
+  Gli errori di validazione dei metadati restituiscono HTTP 400 con il messaggio
+  testuale, visualizzato dall'editor.
+- Nella modifica testo, revisione, metadati e catalogo vengono letti nella
+  stessa transazione. Il GET non acquisisce il lock e non è memorizzabile in cache.
+- Le interazioni con i metadati contribuiscono al rinnovo del lock; senza lock
+  valido le caselle sono disabilitate e il link è in sola lettura. Scadenza,
+  errore di salvataggio e riacquisizione non azzerano le selezioni o il link.
+  Annulla richiede la conferma anche se sono cambiati soltanto i metadati.
+- Non si duplicano scadenze o regole di supporto in JavaScript. I gruppi sono
+  calcolati al caricamento dell'editor; la normalizzazione resta sul server.
+
+I vecchi tag UBU/FORUM rimangono operativi e non vengono convertiti o rimossi
+automaticamente. La barra dei metadati nella pagina pubblicata è prevista
+per lo Step 4.
 
 ## Scritture e snapshot
 
@@ -218,6 +248,21 @@ Non toccano `wiki-metadata.db`. Per eseguirli separatamente:
 
 Verificano creazione con metadati, modifica senza cambiare Markdown,
 normalizzazione, diff e lettura storica, ripristino di soli metadati,
-salvataggi senza cambiamenti, compatibilità con il vecchio editor,
+salvataggi senza cambiamenti, compatibilità con i client precedenti,
 rimozione esplicita, permessi, lock e rollback dopo un errore di scrittura.
-Il prossimo step aggiungerà i controlli visibili nel form.
+I test dello Step 3 controllano anche il raggruppamento al termine del supporto,
+il rendering del form, la preselezione delle release precedenti, l'URL canonico,
+la mancata acquisizione del lock al GET e gli errori HTTP 400.
+
+Per i test JavaScript (senza dipendenze npm):
+
+    node tests/editor_metadata_ui.cjs
+    node tests/edit_lock_ui.cjs
+
+Verificano selezioni, riepilogo, invio JSON, rimozione, annullamento, errori,
+scadenza e riacquisizione del lock. Nel browser provare una pagina nuova,
+modificare i soli metadati, selezionare una versione precedente, chiudere
+l'elenco e salvare; riaprire per controllare la preselezione. Provare un link
+forum non valido, eliminare entrambi i valori e verificare storico e diff.
+Con due sessioni, provare la scadenza e la riacquisizione del lock senza perdere
+i dati ancora visibili.

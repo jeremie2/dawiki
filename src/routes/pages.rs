@@ -525,17 +525,22 @@ pub async fn show_create_form(
     State(state): State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
 ) -> AppResult {
-    if current_user(&state, &headers).await?.is_none() {
+    let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
-    }
+    };
+    let mut connection = state.database.acquire().await?;
+    let editor_metadata = page_metadata::EditorMetadata::load(
+        &mut connection, &page_metadata::PageMetadata::default(),
+    ).await?;
+    drop(connection);
     let mut context = page_editor_context(
         "Crea nuova pagina",
         "create",
         "",
         "",
     );
-    let user = current_user(&state, &headers).await?;
-    insert_navigation_context(&mut context, user.as_ref());
+    context.insert("editor_metadata", &editor_metadata);
+    insert_navigation_context(&mut context, Some(&user));
 
     render_template(&state.tera, "page_editor.html", context)
 }

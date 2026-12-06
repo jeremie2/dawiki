@@ -335,7 +335,8 @@ let saving = false;
 function hasUnsavedChanges() {
     return markdownInput.value !== initialMarkdown ||
         getPagePath() !== initialPath ||
-        document.getElementById("revision-comment").value !== initialComment;
+        document.getElementById("revision-comment").value !== initialComment ||
+        guideMetadata.hasChanges();
 }
 
 document.getElementById("btn-cancel").addEventListener("click", async () => {
@@ -374,11 +375,14 @@ async function savePage() {
         return;
     }
 
-    // Persist the original Markdown and revision comment, never the preview HTML.
+    if (!guideMetadata.reportValidity()) return;
+
+    // Persist the original Markdown, editorial metadata and revision comment, never preview HTML.
     const payload = {
         path: pagePath,
         markdown: markdownInput.value,
-        comment: document.getElementById("revision-comment").value.trim()
+        comment: document.getElementById("revision-comment").value.trim(),
+        metadata: guideMetadata.read()
     };
 
     const form = document.getElementById("page-editor-form");
@@ -394,6 +398,7 @@ async function savePage() {
         : "/~nuova";
 
     saving = true;
+    guideMetadata.setEditable(false);
     let saved = false;
     document.getElementById("btn-save").disabled = true;
     document.getElementById("btn-cancel").disabled = true;
@@ -442,6 +447,7 @@ async function savePage() {
         if (editLease) {
             editLease.finishSave(saved);
         } else {
+            guideMetadata.setEditable(!saved);
             document.getElementById("btn-save").disabled = false;
             document.getElementById("btn-cancel").disabled = false;
         }
