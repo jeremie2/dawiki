@@ -33,7 +33,7 @@ CREATE TABLE page_revisions (
 );
 ```
 
-La migrazione `20261201210000_add_revision_comment.sql` aggiunge `comment TEXT`, che può essere NULL.
+La migrazione `20261201210000_add_revision_comment.sql` aggiunge `comment TEXT`, che può essere NULL. La successiva migrazione dei metadati aggiunge `forum_topic_id` a entrambe le tabelle e le associazioni Ubuntu indipendenti per pagina e revisione (vedi [metadati.md](metadati.md)).
 
 - `id` identifica una riga in tutta la tabella; `revision_number` identifica una versione all'interno di una pagina. Due pagine possono avere entrambe una revisione 1.
 - `UNIQUE` impedisce due revisioni con lo stesso numero per la stessa pagina.
@@ -52,34 +52,48 @@ I principali handler si trovano in `src/routes/pages.rs`. L'editor (`static/js/e
 
 `#[serde(default)]` permette di omettere il commento. `normalize_revision_comment()` elimina gli spazi alle estremità, restituisce `None` per un testo vuoto e rifiuta commenti multilinea o superiori a 250 unità UTF-16 (come il limite HTML; alcuni emoji occupano due unità).
 
-`create_page()` inserisce la pagina e chiama `append_revision()` usando l'id appena creato. `update_page()` controlla autenticazione e protezione e aggiorna soltanto se il Markdown differisce:
+Il JSON può includere anche l'oggetto facoltativo `metadata`: quando manca,
+la modifica conserva le informazioni correnti. Vedi [metadati.md](metadati.md).
 
-```sql
-UPDATE pages SET markdown = ?, updated_at = CURRENT_TIMESTAMP
-WHERE path = ? AND (is_protected = 0 OR ? = 1) AND markdown <> ?
-RETURNING id
-```
-
-I `?` ricevono i valori tramite `.bind()`. Se non viene restituito un id, una seconda ricerca distingue pagina mancante, permesso negato e contenuto identico. Un commento diverso da solo non genera una revisione.
+`create_page()` inserisce la pagina e i metadati eventuali, poi chiama
+`append_revision()` usando l'id appena creato. `update_page()` (in
+`src/routes/editing.rs`) consuma prima il lock con `consume_for_save()`,
+verificando autore, revisione di partenza, permessi, percorso e scadenza.
+Validati i metadati, chiama `update_snapshot()` in `src/revision_store.rs`.
+Se titolo, Markdown e metadati normalizzati coincidono, non aggiorna la data
+né crea una nuova revisione. Un commento diverso da solo non genera una
+revisione. Il commit libera comunque il lock.
 
 ### append_revision()
 
-La funzione riceve una transazione già aperta dal chiamante, l'id della pagina, l'autore e il commento. Copia titolo e Markdown direttamente da `pages`:
+La funzione comune riceve una transazione già aperta dal chiamante, l'id della
+pagina, l'autore e il commento. Copia titolo, Markdown e topic direttamente da
+`pages`:
 
 ```sql
 INSERT INTO page_revisions (page_id, revision_number, title, markdown,
-                            author_id, created_at, comment)
+                            author_id, created_at, comment, forum_topic_id)
 SELECT id, (SELECT COALESCE(MAX(revision_number), 0) + 1
             FROM page_revisions WHERE page_id = pages.id),
-       title, markdown, ?, updated_at, ?
+       title, markdown, ?, updated_at, ?, forum_topic_id
 FROM pages WHERE id = ?
+RETURNING id
 ```
 
-`MAX` restituisce il numero maggiore; se non esistono revisioni restituisce NULL. `COALESCE` sostituisce NULL con 0. Aggiungendo 1 si ottiene il numero successivo. Esempio: nessuna revisione → 1; revisioni 1, 2, 3 → 4.
+`MAX` restituisce il numero maggiore; se non esistono revisioni restituisce NULL.
+`COALESCE` sostituisce NULL con 0. Aggiungendo 1 si ottiene il numero successivo.
+L'id restituito da RETURNING serve a copiare le associazioni Ubuntu presenti
+in `page_ubuntu_releases` dentro `page_revision_ubuntu_releases`.
 
-La firma usa `&mut sqlx::Transaction<'_, sqlx::Sqlite>`: la funzione prende in prestito la transazione, senza possederla. `&mut **tx` consente di usare la connessione sottostante come executor SQLx. Il chiamante esegue `commit()` soltanto dopo entrambe le scritture. Se una fallisce, la transazione non confermata viene annullata. Non deve esistere una pagina aggiornata senza la corrispondente revisione.
+La firma usa `&mut sqlx::Transaction<'_, sqlx::Sqlite>`: la funzione prende in
+prestito la transazione, senza possederla. `&mut **tx` consente di usare la
+connessione sottostante come executor SQLx. Il chiamante esegue `commit()`
+soltanto dopo tutte le scritture. Se una fallisce, la transazione non confermata
+viene annullata, incluso il consumo del lock. Non deve esistere una pagina
+aggiornata senza la corrispondente revisione.
 
-SQLite serializza le scritture; questo non equivale a bloccare una pagina durante la permanenza nell'editor. Il normale salvataggio non verifica ancora la revisione di partenza.
+SQLite serializza le scritture; il lock temporaneo protegge anche il periodo
+di permanenza nell'editor, come descritto in [blocchi_modifica.md](blocchi_modifica.md).
 
 ## 4. Consultazione
 
@@ -95,7 +109,7 @@ Le route sono dichiarate in `src/main.rs`. `Path((number, raw_path))` estrae due
 
 `view_history()` recupera l'id della pagina, poi le revisioni in ordine decrescente. `RevisionSummary` contiene solo numero, autore, data e commento: non serve caricare tutti i Markdown per costruire la tabella. `LEFT JOIN users` conserva anche le righe senza autore. `sqlx::FromRow` permette di convertire le colonne in campi Rust; `Serialize` permette di inserirli nel contesto Tera.
 
-`view_revision()` carica invece `RevisionRow`, che contiene anche titolo, Markdown e numero corrente (calcolato con `MAX`). Chiama `render_markdown()` e `page_view_context()` come nella vista ordinaria, poi inserisce `show_revision` e `revision` nel contesto. Il template mostra l'avviso e i metadati. Il sorgente storico resta invariato, ma viene interpretato dal parser attuale: l'aspetto grafico e i tag dipendenti dal tempo possono cambiare.
+`view_revision()` carica invece `RevisionRow`, che contiene anche titolo, Markdown e numero corrente (calcolato con `MAX`). Chiama `render_markdown()` e `page_view_context()` come nella vista ordinaria, poi inserisce `show_revision` e `revision` nel contesto. Il template mostra l'avviso, le informazioni di revisione e le versioni Ubuntu e il forum del relativo snapshot, quando presenti. Il sorgente storico resta invariato, ma viene interpretato dal parser attuale: l'aspetto grafico e i tag dipendenti dal tempo possono cambiare.
 
 Le viste sono pubbliche, comprese quelle delle pagine protette: la protezione attuale riguarda solo la scrittura. Le future ACL di lettura dovranno coprire tutte queste route.
 
@@ -124,7 +138,7 @@ vecchia nuova segno testo
         2     +       testo B
 ```
 
-Gli indici della libreria partono da zero, quindi `.map(|i| i + 1)` li trasforma in numeri di riga leggibili. `Option<usize>` rappresenta l'assenza del numero sul lato in cui la riga non esiste. Si rimuovono solo CR/LF terminali dal testo mostrato, non l'indentazione. Tera applica l'escaping: il Markdown è testo, non HTML da interpretare. Se i titoli differiscono, il template li mostra separatamente.
+Gli indici della libreria partono da zero, quindi `.map(|i| i + 1)` li trasforma in numeri di riga leggibili. `Option<usize>` rappresenta l'assenza del numero sul lato in cui la riga non esiste. Si rimuovono solo CR/LF terminali dal testo mostrato, non l'indentazione. Tera applica l'escaping: il Markdown è testo, non HTML da interpretare. Se i titoli differiscono, il template li mostra separatamente. Versioni Ubuntu e discussione vengono confrontate e mostrate separatamente dal Markdown, anche se il testo è identico.
 
 Il limite è di 1.000.000 byte complessivi di Markdown, non caratteri. `spawn_blocking()` sposta il confronto CPU-intensive fuori dai thread asincroni di Tokio; non rende il calcolo gratuito né impone un limite temporale. Si mostrano anche le righe uguali, senza evidenziare le singole parole o esplicitare le differenze di fine riga.
 
@@ -136,14 +150,23 @@ Il GET mostra il form soltanto per una revisione precedente a quella corrente. I
 
 `restore_form_token()` in `src/routes/auth.rs` deriva dal token di sessione un hash del testo `restore:{token}`. Il POST verifica la sessione e confronta il token del form con quello derivato dal cookie. Questa protezione CSRF è specifica del ripristino, non una garanzia per tutte le operazioni del sito.
 
-`restore_revision()` normalizza il commento; se vuoto usa `Ripristinata la revisione N`. Apre una transazione e usa `RESTORE_SQL`, che copia titolo e Markdown dalla revisione richiesta soltanto se:
+`restore_revision()` normalizza il commento; se vuoto usa `Ripristinata la revisione N`.
+Apre una transazione e usa `RESTORE_GUARD_SQL`: un UPDATE che non cambia i valori,
+ma riserva la scrittura in SQLite soltanto se:
 
 - percorso e id corrispondono alla pagina;
-- l'utente ha il permesso di scrittura;
+- l'utente esiste e ha il permesso di scrittura;
 - il numero corrente è ancora quello confermato nel form;
-- la revisione richiesta esiste e il titolo o il Markdown differiscono.
+- non ci sono lock attivi sulla pagina;
+- la revisione richiesta esiste.
 
-Se l'UPDATE restituisce un id, `append_revision()` crea la nuova revisione con autore attuale, data attuale e commento. Se non aggiorna nulla, una query distingue errore, conflitto e contenuto identico. In caso di conflitto viene annullata la transazione e si torna al form con `?changed=1`. Se il contenuto è identico non cambia neppure la data. Il POST riuscito torna allo storico.
+Se l'UPDATE restituisce un id, carica lo snapshot storico (titolo, Markdown,
+forum e serie Ubuntu) e chiama la stessa `update_snapshot()` del salvataggio.
+La funzione crea una revisione solo se almeno uno dei valori differisce. Se
+la guardia fallisce, una query distingue gli errori e i conflitti. In caso
+di revisione o id cambiati viene annullata la transazione e si torna al form
+con `?changed=1`. Se tutto è identico non cambia neppure la data.
+Il POST riuscito torna allo storico.
 
 ```text
 Rev. 1 = A

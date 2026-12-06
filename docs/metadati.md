@@ -1,10 +1,10 @@
-# Metadati di pagina — Step 1
+# Metadati di pagina — Step 1 e Step 2
 
-In questo step definiamo il modello dati e le regole di validazione.
-Non cambia ancora il comportamento del wiki: le route attuali, l'editor,
-il parser dei tag speciali, i permessi e i blocchi di modifica rimangono invariati.
-Non assegnare manualmente metadati alle pagine di prova prima dello Step 2:
-le route della baseline non li copiano ancora nelle nuove revisioni.
+Il primo step ha definito il modello dati e le regole di validazione.
+Il secondo integra i metadati nella creazione, modifica, lettura e nel ciclo
+delle revisioni. Non ci sono nuove migrazioni. L'editor, il parser dei tag
+speciali e il layout della pagina corrente rimangono invariati; la vista
+storica e il diff mostrano già le informazioni strutturate.
 
 ## Schema
 
@@ -16,7 +16,7 @@ le route della baseline non li copiano ancora nelle nuove revisioni.
 | `page_ubuntu_releases` | Associazioni fra una pagina e le serie con cui è verificata |
 | `page_revision_ubuntu_releases` | Associazioni indipendenti per ogni revisione, identificate da `page_revisions.id` |
 
-La nuova migrazione non modifica quelle già applicate. Le pagine e revisioni
+La migrazione dello Step 1 non modifica quelle già applicate. Le pagine e revisioni
 esistenti mantengono Markdown, titolo, data, commenti e autore; i due nuovi campi
 forum valgono NULL e le associazioni sono inizialmente vuote. I lock restano
 invariati.
@@ -111,20 +111,73 @@ alcuna connessione al forum.
   differenze dovute all'ordine, a duplicati, al parametro f o al passare del tempo.
 - `GuideSupport`, che classifica le selezioni per la futura interfaccia.
 
-Il modulo è compilato insieme al progetto e contiene test Rust; l'attributo
-temporaneo `#[allow(dead_code)]` in main.rs verrà tolto quando il modulo sarà
-richiamato dalle route.
+Il modulo è ora richiamato dalle route; solo la classificazione del supporto
+per la futura barra rimane in attesa di utilizzo.
 
-## Invarianti per Step 2
+## Contratto JSON e compatibilità
 
-Le associazioni di una revisione non devono essere ricalcolate a partire dallo
-stato corrente. Ogni nuova revisione dovrà copiarne le selezioni e il topic dalla
-pagina nella stessa transazione della scrittura. Un salvataggio di soli metadati
-dovrà incrementare la revisione; il salvataggio identico dovrà liberare il lock
-senza crearne una nuova. Le letture storiche useranno sempre lo snapshot,
-il ripristino ne copierà i valori nello stato corrente e il diff mostrerà
-le differenze editoriali. Le operazioni che modificano questi valori dovranno
-essere integrate nei flussi autorizzati esistenti, non in endpoint separati.
+Le route di creazione e modifica accettano il campo facoltativo `metadata`,
+oltre ai campi già esistenti. Ad esempio, un JSON di creazione:
+
+```json
+{
+  "path": "Hardware/Video",
+  "markdown": "# Guida",
+  "comment": "Verificata su Ubuntu",
+  "metadata": {
+    "versions": ["24.04", "26.04"],
+    "forum_url": "https://forum.ubuntu-it.org/viewtopic.php?t=620826"
+  }
+}
+```
+
+- Se `metadata` è omesso (o NULL nel JSON), una creazione parte senza metadati;
+  una modifica conserva quelli correnti. È così che il vecchio editor continua
+  a funzionare senza perdere informazioni.
+- Se l'oggetto è presente, **entrambi** i campi sono obbligatori e sostituiscono
+  l'insieme precedente. `{"versions":[],"forum_url":""}` rimuove tutto.
+- `MetadataInput::validate()` consulta il catalogo e normalizza i valori;
+  un input errato annulla la transazione.
+- I campi non previsti dentro `metadata` vengono rifiutati. Lo stato del
+  supporto, l'ID forum e l'autore non sono decisi dal client.
+
+Il form dello Step 3 invierà questo oggetto; non è ancora visibile nell'editor.
+Non modificare direttamente le associazioni in SQLite: il normale processo
+di salvataggio è l'unico che mantiene pagina e storico sincronizzati.
+
+## Scritture e snapshot
+
+`src/revision_store.rs` contiene le funzioni comuni `append_revision()` e
+`update_snapshot()`. Non aprono o confermano transazioni: il chiamante è
+responsabile dei controlli, della prima scrittura e del commit.
+
+1. Creazione: si inserisce la pagina, si validano e scrivono eventuali metadati,
+   poi `append_revision()` crea la revisione iniziale.
+2. Modifica: `consume_for_save()` è la prima scrittura, verifica il lock, la
+   revisione di partenza e i permessi. Solo dopo si validano i metadati.
+3. Ripristino: `RESTORE_GUARD_SQL` autorizza la scrittura con un UPDATE che
+   non cambia valori; controlla id, percorso, revisione corrente, esistenza
+   della revisione richiesta, ruolo presente nel DB e assenza di lock attivi.
+4. `update_snapshot()` confronta titolo, Markdown e metadati normalizzati.
+   Se sono identici non aggiorna la data e non crea una revisione;
+   un salvataggio identico consuma comunque il suo lock. Se differiscono,
+   aggiorna lo stato corrente e chiama `append_revision()`.
+5. `append_revision()` copia il topic insieme a titolo e Markdown, ottiene
+   l'id della nuova revisione con RETURNING e copia le associazioni Ubuntu
+   usando quell'id (non il numero di revisione relativo alla pagina).
+
+Tutte le scritture fanno parte della stessa transazione. Un errore dopo il
+consumo del lock annulla anche il consumo. Una modifica dei soli metadati
+produce una revisione, ma un cambio nell'ordine delle stesse versioni non lo fa.
+
+`load_current()` e `load_revision()` caricano l'insieme selezionato e il topic
+con una LEFT JOIN: anche una pagina senza versioni restituisce i suoi dati.
+Le viste di pagina, revisione e confronto leggono testo e informazioni nella
+medesima transazione di lettura. Le revisioni storiche non recuperano le
+associazioni dalla pagina corrente. Il diff indica separatamente gli eventuali
+cambi di versioni e discussione, anche se il Markdown non è cambiato.
+Il ripristino usa gli identificativi già persistiti, senza rifiutare release
+che abbiano nel frattempo terminato il supporto.
 
 ## Collaudo
 
@@ -147,11 +200,24 @@ risultato con SQLite:
     sqlite3 wiki-metadata.db "SELECT COUNT(*) FROM page_revision_ubuntu_releases;"
     sqlite3 wiki-metadata.db "PRAGMA foreign_key_check;"
 
-Le associazioni devono essere vuote in Step 1. Il catalogo deve contenere 45
-righe e il controllo delle chiavi esterne non deve restituire righe. La lista
+Il catalogo iniziale contiene 45 righe e il controllo delle chiavi esterne
+non deve restituire righe. Le associazioni possono ora contenere dati. La lista
 delle release standard è dinamica. Le pagine preesistenti e lo storico devono
 continuare a funzionare esattamente come prima.
 
 I test automatici del modulo coprono le migrazioni su database vuoto, i vincoli,
 l'indipendenza delle associazioni storiche, la normalizzazione, gli input ostili,
 le date di transizione e la classificazione del supporto.
+
+
+I nuovi test in `src/routes/metadata_tests.rs` invocano i veri handler Rust
+con un database SQLite in memoria, sessioni di prova, lock e template Tera.
+Non toccano `wiki-metadata.db`. Per eseguirli separatamente:
+
+    cargo test --locked metadata_tests
+
+Verificano creazione con metadati, modifica senza cambiare Markdown,
+normalizzazione, diff e lettura storica, ripristino di soli metadati,
+salvataggi senza cambiamenti, compatibilità con il vecchio editor,
+rimozione esplicita, permessi, lock e rollback dopo un errore di scrittura.
+Il prossimo step aggiungerà i controlli visibili nel form.

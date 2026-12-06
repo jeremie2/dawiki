@@ -14,6 +14,7 @@ use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
 use crate::page_path::{normalize_page_path, page_title_from_path};
+use crate::{page_metadata::{self, MetadataInput}, revision_store};
 
 pub const HOME_PAGE_PATH: &str = "Documentazione";
 
@@ -27,6 +28,8 @@ pub struct SavePagePayload {
     pub markdown: String,
     #[serde(default)]
     pub comment: String,
+    #[serde(default)]
+    pub metadata: Option<MetadataInput>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +40,7 @@ pub struct SavePageResponse {
 /// Data used to render a wiki page and its permissions.
 #[derive(sqlx::FromRow)]
 pub struct PageRow {
+    pub id: i64,
     pub title: String,
     pub markdown: String,
     pub is_protected: i64,
@@ -173,6 +177,7 @@ pub async fn view_history(
 /// A saved snapshot and its metadata, independent of the current page content.
 #[derive(sqlx::FromRow, Serialize)]
 struct RevisionRow {
+    id: i64,
     title: String,
     markdown: String,
     revision_number: i64,
@@ -191,8 +196,9 @@ pub async fn view_revision(
     let path = normalize_page_path(&raw_path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
+    let mut tx = state.database.begin().await?;
     let revision = sqlx::query_as::<_, RevisionRow>(
-        "SELECT r.title, r.markdown, r.revision_number, u.nickname AS author,
+        "SELECT r.id, r.title, r.markdown, r.revision_number, u.nickname AS author,
                 r.created_at, r.comment,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision
          FROM pages p
@@ -202,13 +208,16 @@ pub async fn view_revision(
     )
     .bind(&path)
     .bind(number)
-    .fetch_optional(&state.database)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(revision) = revision else {
         return Err(AppError::NotFound(format!(
             "La revisione {} della pagina /{} non esiste.", number, path
         )));
     };
+
+    let metadata = page_metadata::load_revision(&mut *tx, revision.id).await?;
+    tx.commit().await?;
 
     let rendered = render_markdown(&revision.markdown)?;
     let mut context = page_view_context(&path, &revision.title, &rendered.html, &rendered.toc_html);
@@ -223,6 +232,7 @@ pub async fn view_revision(
     }
     context.insert("show_revision", &true);
     context.insert("revision", &revision);
+    context.insert("page_metadata", &metadata.view());
     render_template(&state.tera, "page_view.html", context)
 }
 
@@ -302,26 +312,34 @@ pub async fn restore_revision(
     let automatic = format!("Ripristinata la revisione {number}");
     let comment = normalize_revision_comment(&form.comment)?.unwrap_or(&automatic);
     let mut tx = state.database.begin().await?;
-    // Start with a write, as in update_page, to serialize SQLite writers.
-    let changed = sqlx::query_scalar::<_, i64>(RESTORE_SQL)
-        .bind(number).bind(number).bind(&path).bind(form.page_id)
-        .bind(can_edit_protected(user.role)).bind(form.expected_revision)
-        .bind(number).bind(number).bind(number)
+    // A guarded no-op UPDATE is the first write, even if the snapshots match.
+    // It serializes SQLite writers before reading and comparing the snapshots.
+    let guarded = sqlx::query_scalar::<_, i64>(RESTORE_GUARD_SQL)
+        .bind(&path).bind(form.page_id).bind(user.id)
+        .bind(form.expected_revision).bind(number)
         .fetch_optional(&mut *tx).await?;
-    if let Some(id) = changed {
-        append_revision(&mut tx, id, user.id, Some(comment)).await?;
+    if let Some(id) = guarded {
+        let (revision_id, title, markdown) = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT id, title, markdown FROM page_revisions
+             WHERE page_id = ? AND revision_number = ?",
+        ).bind(id).bind(number).fetch_one(&mut *tx).await?;
+        let metadata = page_metadata::load_revision(&mut *tx, revision_id).await?;
+        revision_store::update_snapshot(
+            &mut tx, id, Some(&title), &markdown, Some(&metadata), user.id, Some(comment),
+        ).await?;
     } else {
-        let row = sqlx::query_as::<_, (i64, i64, i64, bool)>(
-            "SELECT p.id, p.is_protected,
+        let row = sqlx::query_as::<_, (i64, i64, bool)>(
+            "SELECT p.id,
                     (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id),
-                    (p.title = r.title AND p.markdown = r.markdown)
+                    EXISTS (SELECT 1 FROM users u WHERE u.id = ?
+                            AND (p.is_protected = 0 OR u.role IN ('staff', 'admin')))
              FROM pages p JOIN page_revisions r ON r.page_id = p.id
              WHERE p.path = ? AND r.revision_number = ?",
-        ).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
-        let Some((id, protection, current, identical)) = row else {
+        ).bind(user.id).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
+        let Some((id, current, permitted)) = row else {
             return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
         };
-        if protection != 0 && !can_edit_protected(user.role) {
+        if !permitted {
             return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
         }
         if id != form.page_id || current != form.expected_revision {
@@ -331,24 +349,21 @@ pub async fn restore_revision(
         if let Some(lock) = edit_locks::active_lock(&mut tx, id).await? {
             return Ok((StatusCode::CONFLICT, format!("Pagina in modifica da {}. Riprova più tardi.", lock.nickname)).into_response());
         }
-        if !identical {
-            return Err(AppError::BadRequest("Ripristino non valido.".into()));
-        }
+        return Err(AppError::BadRequest("Ripristino non valido.".into()));
     }
     tx.commit().await?;
     Ok(Redirect::to(&format!("/~storico/{path}")).into_response())
 }
 
-const RESTORE_SQL: &str = "UPDATE pages SET
-    title = (SELECT title FROM page_revisions WHERE page_id = pages.id AND revision_number = ?),
-    markdown = (SELECT markdown FROM page_revisions WHERE page_id = pages.id AND revision_number = ?),
-    updated_at = CURRENT_TIMESTAMP
-    WHERE path = ? AND id = ? AND (is_protected = 0 OR ? = 1)
+const RESTORE_GUARD_SQL: &str = "UPDATE pages SET updated_at = updated_at
+    WHERE path = ? AND id = ?
+    AND EXISTS (
+        SELECT 1 FROM users u WHERE u.id = ?
+        AND (pages.is_protected = 0 OR u.role IN ('staff', 'admin'))
+    )
     AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = pages.id) = ?
     AND NOT EXISTS (SELECT 1 FROM page_edit_locks WHERE page_id = pages.id AND expires_at > CURRENT_TIMESTAMP)
     AND EXISTS (SELECT 1 FROM page_revisions WHERE page_id = pages.id AND revision_number = ?)
-    AND (title <> (SELECT title FROM page_revisions WHERE page_id = pages.id AND revision_number = ?)
-         OR markdown <> (SELECT markdown FROM page_revisions WHERE page_id = pages.id AND revision_number = ?))
     RETURNING id";
 
 #[derive(Deserialize)]
@@ -397,13 +412,14 @@ pub async fn view_diff(
     if query.old <= 0 || query.new <= query.old {
         return Err(AppError::BadRequest("Seleziona due revisioni distinte in ordine cronologico.".into()));
     }
+    let mut tx = state.database.begin().await?;
     let rows = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT r.revision_number, r.title, r.markdown FROM page_revisions r
+        "SELECT r.id, r.title, r.markdown FROM page_revisions r
          JOIN pages p ON p.id = r.page_id
          WHERE p.path = ? AND r.revision_number IN (?, ?)
          ORDER BY r.revision_number",
     ).bind(&path).bind(query.old).bind(query.new)
-        .fetch_all(&state.database).await?;
+        .fetch_all(&mut *tx).await?;
     let [old, new] = rows.as_slice() else {
         return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
     };
@@ -411,6 +427,9 @@ pub async fn view_diff(
     if old.2.len().saturating_add(new.2.len()) > 1_000_000 {
         return Err(AppError::BadRequest("Revisioni troppo grandi per il confronto.".into()));
     }
+    let old_metadata = page_metadata::load_revision(&mut *tx, old.0).await?;
+    let new_metadata = page_metadata::load_revision(&mut *tx, new.0).await?;
+    tx.commit().await?;
     let old_text = old.2.clone();
     let new_text = new.2.clone();
     let lines = tokio::task::spawn_blocking(move || diff_lines(&old_text, &new_text))
@@ -425,6 +444,10 @@ pub async fn view_diff(
     context.insert("new_title", &new.1);
     context.insert("same_markdown", &(old.2 == new.2));
     context.insert("lines", &lines);
+    context.insert("old_metadata", &old_metadata.view());
+    context.insert("new_metadata", &new_metadata.view());
+    context.insert("versions_changed", &(old_metadata.versions() != new_metadata.versions()));
+    context.insert("forum_changed", &(old_metadata.forum_topic_id() != new_metadata.forum_topic_id()));
     render_template(&state.tera, "page_diff.html", context)
 }
 
@@ -450,11 +473,12 @@ async fn view_page_by_path(
     headers: &HeaderMap,
     show_source: bool,
 ) -> AppResult {
+    let mut tx = state.database.begin().await?;
     let page = sqlx::query_as::<_, PageRow>(
-        "SELECT title, markdown, is_protected FROM pages WHERE path = ?",
+        "SELECT id, title, markdown, is_protected FROM pages WHERE path = ?",
     )
     .bind(path)
-    .fetch_optional(&state.database)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| AppError::Internal(error.to_string()))?;
 
@@ -465,6 +489,14 @@ async fn view_page_by_path(
         )));
     };
 
+    // Read text and metadata from the same SQLite snapshot.
+    let metadata = if show_source {
+        None
+    } else {
+        Some(page_metadata::load_current(&mut *tx, page.id).await?)
+    };
+    tx.commit().await?;
+
     // Source view bypasses the parser: Tera escapes the original text.
     let mut context = if show_source {
         let mut context = page_view_context(path, &page.title, "", "");
@@ -474,6 +506,9 @@ async fn view_page_by_path(
         let rendered = render_markdown(&page.markdown)?;
         page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
     };
+    if let Some(metadata) = metadata {
+        context.insert("page_metadata", &metadata.view());
+    }
     context.insert("show_source", &show_source);
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
@@ -533,7 +568,12 @@ pub async fn create_page(
 
     match result {
         Ok(result) => {
-            append_revision(&mut tx, result.last_insert_rowid(), user.id, comment).await?;
+            let page_id = result.last_insert_rowid();
+            if let Some(input) = payload.metadata.as_ref() {
+                let metadata = input.validate(&mut *tx).await?;
+                page_metadata::replace_current(&mut tx, page_id, &metadata).await?;
+            }
+            revision_store::append_revision(&mut tx, page_id, user.id, comment).await?;
             tx.commit().await?;
             Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())
         }
@@ -558,28 +598,6 @@ pub(super) fn normalize_revision_comment(comment: &str) -> Result<Option<&str>, 
         return Err(AppError::BadRequest("Il commento deve essere su una sola riga e non superare 250 caratteri.".to_string()));
     }
     Ok(if comment.is_empty() { None } else { Some(comment) })
-}
-
-/// Copies the current page into its next numbered revision inside the caller's transaction.
-pub(super) async fn append_revision(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    page_id: i64,
-    author_id: i64,
-    comment: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO page_revisions (page_id, revision_number, title, markdown, author_id, created_at, comment)
-         SELECT id, (SELECT COALESCE(MAX(revision_number), 0) + 1
-                     FROM page_revisions WHERE page_id = pages.id),
-                title, markdown, ?, updated_at, ?
-         FROM pages WHERE id = ?",
-    )
-    .bind(author_id)
-    .bind(comment)
-    .bind(page_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
 }
 
 /// Detects duplicate page paths reported by SQLite.

@@ -1,7 +1,9 @@
 //! Editorial metadata and the Ubuntu series catalog.
-//! HTTP handlers will integrate this model in Step 2.
+//! Editorial values are independent of the current support policy.
 
-use sqlx::SqliteConnection;
+use serde::{Deserialize, Serialize};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
+use crate::error::AppError;
 use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -51,6 +53,8 @@ pub enum MetadataError {
     InvalidForumUrl,
 }
 
+// Used by the guide presentation in Step 4.
+#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum GuideSupport {
     Unspecified,
@@ -72,16 +76,19 @@ impl PageMetadata {
             }
         }
 
-        let mut versions = versions.to_vec();
-        // Real Ubuntu versions have one or two year digits and two month digits.
+        Ok(Self::from_stored(versions.to_vec(), parse_forum_topic(forum_url)?))
+    }
+
+    // Database constraints ensure valid identifiers; use the same ordering as input.
+    fn from_stored(mut versions: Vec<String>, forum_topic_id: Option<i64>) -> Self {
         // Length then lexical order is chronological (9.10 before 10.04).
         versions.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
         versions.dedup();
+        Self { versions, forum_topic_id }
+    }
 
-        Ok(Self {
-            versions,
-            forum_topic_id: parse_forum_topic(forum_url)?,
-        })
+    pub fn view(&self) -> MetadataView<'_> {
+        MetadataView { versions: self.versions(), forum_url: self.forum_url() }
     }
 
     pub fn versions(&self) -> &[String] {
@@ -98,6 +105,7 @@ impl PageMetadata {
 
     /// "Previous" means outside standard support, not necessarily end of all
     /// security maintenance. Pro/ESM/Legacy do not count as standard support.
+    #[allow(dead_code)]
     pub fn guide_support(&self, catalog: &[UbuntuRelease]) -> GuideSupport {
         if self.versions.is_empty() {
             return GuideSupport::Unspecified;
@@ -113,6 +121,116 @@ impl PageMetadata {
             _ => GuideSupport::Mixed,
         }
     }
+}
+
+/// A supplied object replaces the whole editorial metadata set.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataInput {
+    versions: Vec<String>,
+    forum_url: String,
+}
+
+impl MetadataInput {
+    pub async fn validate(&self, connection: &mut SqliteConnection) -> Result<PageMetadata, AppError> {
+        let catalog = load_catalog(connection).await?;
+        PageMetadata::from_input(&self.versions, &self.forum_url, &catalog)
+            .map_err(|error| match error {
+                MetadataError::UnknownVersion(_) => AppError::BadRequest(
+                    "Una delle versioni Ubuntu selezionate non è presente nel catalogo.".into(),
+                ),
+                MetadataError::InvalidForumUrl => AppError::BadRequest(
+                    "Inserisci un indirizzo HTTPS valido di una discussione del forum ubuntu-it.".into(),
+                ),
+            })
+    }
+}
+
+/// Safe values for Tera. The URL is reconstructed from the numeric topic ID.
+#[derive(Serialize)]
+pub struct MetadataView<'a> {
+    versions: &'a [String],
+    forum_url: Option<String>,
+}
+
+/// A single query retrieves both parts of the current editorial metadata.
+pub async fn load_current(
+    connection: &mut SqliteConnection,
+    page_id: i64,
+) -> Result<PageMetadata, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Option<i64>, Option<String>)>(
+        "SELECT p.forum_topic_id, v.version FROM pages p
+         LEFT JOIN page_ubuntu_releases v ON v.page_id = p.id
+         WHERE p.id = ?",
+    )
+    .bind(page_id)
+    .fetch_all(connection)
+    .await?;
+    metadata_from_rows(rows)
+}
+
+/// Read the independent snapshot using the revision's global ID.
+pub async fn load_revision(
+    connection: &mut SqliteConnection,
+    revision_id: i64,
+) -> Result<PageMetadata, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Option<i64>, Option<String>)>(
+        "SELECT r.forum_topic_id, v.version FROM page_revisions r
+         LEFT JOIN page_revision_ubuntu_releases v ON v.revision_id = r.id
+         WHERE r.id = ?",
+    )
+    .bind(revision_id)
+    .fetch_all(connection)
+    .await?;
+    metadata_from_rows(rows)
+}
+
+fn metadata_from_rows(rows: Vec<(Option<i64>, Option<String>)>) -> Result<PageMetadata, sqlx::Error> {
+    let topic = rows.first().ok_or(sqlx::Error::RowNotFound)?.0;
+    let versions = rows.into_iter().filter_map(|(_, version)| version).collect();
+    Ok(PageMetadata::from_stored(versions, topic))
+}
+
+/// Only call from an authorized write transaction, before appending the revision.
+pub(crate) async fn replace_current(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    metadata: &PageMetadata,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE pages SET forum_topic_id = ? WHERE id = ?")
+        .bind(metadata.forum_topic_id())
+        .bind(page_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM page_ubuntu_releases WHERE page_id = ?")
+        .bind(page_id)
+        .execute(&mut **tx)
+        .await?;
+    for version in metadata.versions() {
+        sqlx::query("INSERT INTO page_ubuntu_releases (page_id, version) VALUES (?, ?)")
+            .bind(page_id)
+            .bind(version)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Copy the current release associations into a newly inserted revision.
+pub(crate) async fn snapshot_releases(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    revision_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO page_revision_ubuntu_releases (revision_id, version)
+         SELECT ?, version FROM page_ubuntu_releases WHERE page_id = ?",
+    )
+    .bind(revision_id)
+    .bind(page_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Store a positive SQLite integer, never user-supplied URL text.

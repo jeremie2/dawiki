@@ -9,11 +9,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path};
+use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path,
+    page_metadata::MetadataInput, revision_store};
 use super::{
     auth::{current_user, edit_form_token},
     pages::{
-        append_revision, can_edit_protected, insert_navigation_context,
+        can_edit_protected, insert_navigation_context,
         normalize_revision_comment, page_editor_context, render_template,
         AppResult, SavePageResponse,
     },
@@ -157,6 +158,8 @@ pub struct EditPagePayload {
     markdown: String,
     #[serde(default)]
     comment: String,
+    #[serde(default)]
+    metadata: Option<MetadataInput>,
     page_id: i64,
     base_revision: i64,
     token: String,
@@ -188,19 +191,15 @@ pub async fn update_page(
         return Ok((StatusCode::CONFLICT, "Blocco scaduto o non valido, revisione cambiata o permessi revocati. Il testo non è stato salvato. Puoi tentare di riacquisire il blocco senza ricaricare la pagina.").into_response());
     };
 
-    let result = sqlx::query(
-        "UPDATE pages SET markdown = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND markdown <> ?",
-    )
-    .bind(&payload.markdown)
-    .bind(page_id)
-    .bind(&payload.markdown)
-    .execute(&mut *tx)
-    .await?;
-
-    if result.rows_affected() == 1 {
-        append_revision(&mut tx, page_id, user.id, comment).await?;
-    }
+    // Validate after the guarded first write. On error the transaction rolls
+    // back, including consumption of the lock.
+    let metadata = match payload.metadata.as_ref() {
+        Some(input) => Some(input.validate(&mut *tx).await?),
+        None => None,
+    };
+    revision_store::update_snapshot(
+        &mut tx, page_id, None, &payload.markdown, metadata.as_ref(), user.id, comment,
+    ).await?;
     tx.commit().await?;
     Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())
 }

@@ -139,19 +139,20 @@ revisione corrente e permesso di modifica.
 ```text
 BEGIN
   DELETE del blocco valido (RETURNING page_id)
-  UPDATE della pagina, se il Markdown è cambiato
+  UPDATE della pagina e dei metadati, se almeno un valore è cambiato
   INSERT della revisione, solo se necessario
 COMMIT
 ```
 
 Fino al COMMIT nessun altro scrittore può acquisire il blocco consumato.
 Se l'UPDATE o l'INSERT fallisce, il rollback ripristina anche il blocco.
-Se il Markdown è identico, si libera il blocco senza creare revisioni.
+Se il Markdown e i metadati normalizzati sono identici, si libera il blocco senza creare revisioni. Un errore di validazione dei metadati dopo il consumo del blocco annulla la transazione, conservando il lock.
 Il POST senza un blocco valido non salva nulla, nemmeno se arriva da
 un amministratore. Un errore lascia il testo nell’editor.
 
 Il ripristino esclude i blocchi attivi direttamente nella sua istruzione
-UPDATE, anche se la conferma era stata aperta prima dell'acquisizione.
+di guardia (UPDATE senza cambiamenti), prima di confrontare gli snapshot,
+anche se la conferma era stata aperta prima dell'acquisizione.
 Il GET di ripristino mostra anch'esso un messaggio se la pagina è occupata.
 La lettura ordinaria, il sorgente, la cronologia e i diff rimangono pubblici.
 
