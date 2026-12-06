@@ -333,3 +333,107 @@ fn metadata_errors_are_readable_by_the_json_editor() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(response.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/plain"));
 }
+
+/// The public view derives support on each read, without editing the snapshot.
+#[tokio::test]
+async fn published_metadata_bar_is_optional_and_reflects_current_support() {
+    let state = fixture().await;
+    // Make the supported/previous distinction independent of the test runner's
+    // date (within the project's expected catalog lifetime).
+    sqlx::query("UPDATE ubuntu_releases SET standard_support_ends_on = '2098-01-01', pro_support_ends_on = '2099-01-01' WHERE version = '24.04'")
+        .execute(&state.database).await.unwrap();
+
+    sqlx::query("UPDATE ubuntu_releases SET pro_support_ends_on = '2099-01-01' WHERE version = '20.04'")
+        .execute(&state.database).await.unwrap();
+    let topic = "https://forum.ubuntu-it.org/viewtopic.php?t=620826";
+    for (path, input) in [
+        ("Senza", None),
+        ("SoloForum", Some(metadata(&[], topic))),
+        ("Standard", Some(metadata(&["24.04"], ""))),
+        ("Mista", Some(metadata(&["4.10", "20.04", "24.04"], topic))),
+        ("Pro", Some(metadata(&["4.10", "20.04"], topic))),
+        ("Precedente", Some(metadata(&["4.10"], ""))),
+    ] {
+        assert!(create(&state, path, input).await.unwrap().status().is_success());
+    }
+
+    async fn published(state: &Arc<AppState>, path: &str) -> String {
+        html(pages::view_page(
+            State(state.clone()), Path(path.to_string()), HeaderMap::new(),
+        ).await.unwrap()).await
+    }
+
+    fn bar(body: &str) -> &str {
+        let start = body.find("<section class=\"guide-metadata-bar").unwrap();
+        let end = start + body[start..].find("</section>").unwrap();
+        &body[start..end]
+    }
+
+    let empty = published(&state, "Senza").await;
+    assert!(!empty.contains("guide-metadata-bar"));
+    assert!(empty.contains("Testo invariato"));
+
+    let forum = published(&state, "SoloForum").await;
+    let forum_bar = bar(&forum);
+    assert!(forum_bar.contains("Segnala qui.") && forum_bar.contains("620826"));
+    assert!(!forum_bar.contains("Guida testata con Ubuntu"));
+    assert!(!forum_bar.contains("guide-metadata-pro") && !forum_bar.contains("guide-metadata-obsolete"));
+
+    let standard = published(&state, "Standard").await;
+    let standard_bar = bar(&standard);
+    assert!(standard_bar.contains("Guida testata con Ubuntu:") && standard_bar.contains("24.04"));
+    assert!(!standard_bar.contains("guide-metadata-forum"));
+    assert!(!standard_bar.contains("guide-metadata-pro") && !standard_bar.contains("guide-metadata-obsolete"));
+
+    let mixed = published(&state, "Mista").await;
+    let mixed_bar = bar(&mixed);
+    assert!(mixed_bar.contains("24.04") && mixed_bar.contains("620826"));
+    assert!(!mixed_bar.contains("4.10") && !mixed_bar.contains("20.04"));
+    assert!(!mixed_bar.contains("guide-metadata-pro") && !mixed_bar.contains("guide-metadata-obsolete"));
+
+    let pro = published(&state, "Pro").await;
+    let pro_bar = bar(&pro);
+    assert!(pro_bar.contains("guide-metadata-pro"));
+    assert!(pro_bar.contains("Ubuntu Pro:") && pro_bar.contains("20.04"));
+    assert!(!pro_bar.contains("4.10"));
+    assert!(pro_bar.contains("Clicca qui!") && pro_bar.contains("/Partecipa"));
+    assert!(pro_bar.contains("620826"));
+    // The heading, breadcrumbs and actions precede the bar, which precedes main.
+    assert!(mixed.find("class=\"page-heading-main\"").unwrap() < mixed.find("class=\"breadcrumb\"").unwrap());
+    assert!(mixed.find("class=\"breadcrumb\"").unwrap() < mixed.find("class=\"page-actions-bar\"").unwrap());
+    assert!(mixed.find("class=\"page-actions-bar\"").unwrap() < mixed.find("class=\"guide-metadata-bar").unwrap());
+    assert!(mixed.find("class=\"guide-metadata-bar").unwrap() < mixed.find("<main").unwrap());
+
+    let previous = published(&state, "Precedente").await;
+    let previous_bar = bar(&previous);
+    assert!(previous_bar.contains("guide-metadata-obsolete"));
+    assert!(previous_bar.contains("versioni obsolete") && !previous_bar.contains("4.10"));
+    assert!(previous_bar.contains("Clicca qui!"));
+
+    // The source and the historical view must not pick up the current bar.
+    let source = html(pages::view_source(
+        State(state.clone()), Path("Mista".into()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(!source.contains("guide-metadata-bar"));
+    let history = html(pages::view_revision(
+        State(state.clone()), Path((1, "Mista".into())), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(!history.contains("guide-metadata-bar"));
+    assert!(history.contains("4.10") && history.contains("24.04") && history.contains("620826"));
+
+    // Simulate a support policy transition without writing to pages/revisions.
+    sqlx::query("UPDATE ubuntu_releases SET standard_support_ends_on = '2025-01-01' WHERE version = '24.04'")
+        .execute(&state.database).await.unwrap();
+    let expired = published(&state, "Standard").await;
+    assert!(bar(&expired).contains("guide-metadata-pro"));
+    assert!(bar(&expired).contains("24.04"));
+    sqlx::query("UPDATE ubuntu_releases SET pro_support_ends_on = '2025-01-02' WHERE version = '24.04'")
+        .execute(&state.database).await.unwrap();
+    let obsolete = published(&state, "Standard").await;
+    assert!(bar(&obsolete).contains("guide-metadata-obsolete"));
+    assert!(!bar(&obsolete).contains("24.04"));
+    let page_id: i64 = sqlx::query_scalar("SELECT id FROM pages WHERE path = 'Standard'")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(current_number(&state, page_id).await, 1);
+    assert_eq!(current_metadata(&state, page_id).await, historical_metadata(&state, page_id, 1).await);
+}

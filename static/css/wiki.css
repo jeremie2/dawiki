@@ -26,6 +26,10 @@ body {
     color: #e1e1e1;
 }
 
+h1 {
+    font-size: clamp(1.875rem, calc(1.625rem + 1vw), 2.375rem);
+}
+
 h1,
 h2,
 h3 {
@@ -278,7 +282,7 @@ button {
 
 @media screen and (prefers-color-scheme: light) {
     body {
-        background-color: #c8d1df;
+        background-color: #d9e0ec;
         color: #333;
     }
     

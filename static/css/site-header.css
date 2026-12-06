@@ -61,7 +61,7 @@
 .page-title {
     margin: 0;
     color: var(--panel-text);
-    font-size: clamp(1.5rem, 3vw, 2rem);
+    font-size: clamp(1.875rem, calc(1.625rem + 1vw), 2.375rem);
     text-align: left;
     overflow-wrap: anywhere;
     font-weight: 700;
@@ -77,7 +77,7 @@
 
 .breadcrumb a {
     color: var(--panel-link);
-    font-size: 18px;
+    font-size: 16px;
     text-decoration: none;
 }
 
@@ -130,9 +130,59 @@
 .page-heading-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
+    align-items: start;
     gap: 16px;
-    margin-bottom: 10px;
+}
+
+.page-heading-main {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* Read-only editorial metadata, separate from the Markdown content. */
+.guide-metadata-bar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #191d1f;
+    color: #c68261;
+    font-size: 16px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.guide-metadata-versions,
+.guide-metadata-forum {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.guide-metadata-bar a {
+    color: #9ecbff;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+}
+
+.guide-metadata-pro {
+    background: #954718;
+    color: #fff;
+}
+
+.guide-metadata-obsolete {
+    background: #561a1a;
+    color: #fff;
+}
+
+.guide-metadata-pro a,
+.guide-metadata-obsolete a {
+    color: #fff;
+    text-decoration-color: currentColor;
 }
 
 .page-actions-menu {
@@ -287,6 +337,24 @@
     .breadcrumb a:focus-visible {
         color: #084298;
     }
+
+    /* Only the ordinary metadata bar changes with the theme. */
+    .guide-metadata-bar:not(.guide-metadata-pro):not(.guide-metadata-obsolete) {
+        background: #f5faff;
+        color: #d05d19;
+    }
+
+    .guide-metadata-bar:not(.guide-metadata-pro):not(.guide-metadata-obsolete) a {
+        color: #0e5fc1;
+    }
+
+    .guide-metadata-pro {
+        background: #b65a23;
+    }
+
+    .guide-metadata-obsolete {
+        background: #a82727;
+    }   
 }
 
 /* ################################### */

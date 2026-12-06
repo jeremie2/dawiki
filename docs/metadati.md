@@ -1,11 +1,12 @@
-# Metadati di pagina — Step 1, Step 2 e Step 3
+# Metadati di pagina — Step 1, Step 2, Step 3 e Step 4
 
 Il primo step ha definito il modello dati e le regole di validazione.
 Il secondo integra i metadati nella creazione, modifica, lettura e nel ciclo
 delle revisioni. Il terzo aggiunge i controlli nell'editor di creazione e
-modifica. Non ci sono nuove migrazioni dopo lo Step 1. Il parser dei tag
-speciali e il layout della pagina corrente rimangono invariati; la vista
-storica e il diff mostrano già le informazioni strutturate.
+modifica. Il quarto presenta i metadati nella pagina pubblicata e raggruppa
+titolo e breadcrumb. Una migrazione aggiuntiva dello Step 4 completa il
+catalogo con le scadenze Pro/ESM. Il parser dei tag speciali rimane invariato; la vista storica e il diff mostrano le
+informazioni strutturate dei rispettivi snapshot.
 
 ## Schema
 
@@ -13,14 +14,15 @@ storica e il diff mostrano già le informazioni strutturate.
 | --- | --- |
 | `pages` | Colonna facoltativa `forum_topic_id` |
 | `page_revisions` | Colonna facoltativa `forum_topic_id`, appartenente allo snapshot |
-| `ubuntu_releases` | Catalogo di serie Ubuntu: versione, flag LTS, data di pubblicazione e scadenza del supporto standard |
+| `ubuntu_releases` | Catalogo di serie Ubuntu: versione, flag LTS, data di pubblicazione e scadenze del supporto standard e Pro/ESM |
 | `page_ubuntu_releases` | Associazioni fra una pagina e le serie con cui è verificata |
 | `page_revision_ubuntu_releases` | Associazioni indipendenti per ogni revisione, identificate da `page_revisions.id` |
 
-La migrazione dello Step 1 non modifica quelle già applicate. Le pagine e revisioni
-esistenti mantengono Markdown, titolo, data, commenti e autore; i due nuovi campi
-forum valgono NULL e le associazioni sono inizialmente vuote. I lock restano
-invariati.
+Le migrazioni non modificano quelle già applicate. Le pagine e revisioni
+esistenti mantengono Markdown, titolo, data, commenti e autore. Lo Step 1
+inizializza i campi forum a NULL e le associazioni come vuote; la migrazione
+Pro/ESM aggiorna soltanto il catalogo e conserva le associazioni già presenti.
+I lock restano invariati.
 
 Una relazione molti-a-molti evita una lista separata da virgole e agevola le
 ricerche future per versione. Le chiavi primarie composte impediscono duplicati;
@@ -52,18 +54,21 @@ che indica maggio, anziché giugno indicato nell'elenco del Release Team.
 
 Al 6 dicembre 2026 sono nel supporto standard 22.04 LTS, 24.04 LTS,
 26.04 LTS e 26.10. Ubuntu 25.10 è fuori supporto dal 9 luglio 2026.
-Il supporto esteso (Ubuntu Pro, ESM o Legacy) **non** conta come supporto standard
-in questa classificazione: non tracciamo le sottoscrizioni né le scadenze estese.
+Il supporto esteso **non** conta come supporto standard. Il catalogo contiene
+anche `pro_support_ends_on` (esclusiva, NULL per serie senza ESM). Per le date
+pubblicate solo come mese vale la stessa convenzione già usata per il supporto
+standard. Non tracciamo sottoscrizioni né il componente aggiuntivo Legacy: una
+serie coperta soltanto da Legacy è considerata obsoleta ai fini editoriali.
 "Precedente" non significa necessariamente che non esistano aggiornamenti di
 sicurezza tramite servizi estesi; non usare la dicitura EOL per tutte le release
 precedenti.
 
-Il modulo distingue quattro condizioni per le future viste:
+Il modulo distingue quattro condizioni per la vista pubblica:
 
 - `Unspecified`: nessuna versione indicata; non presumiamo una verifica.
-- `StandardOnly`: tutte le serie selezionate in supporto standard.
-- `Mixed`: alcune in supporto standard, altre precedenti.
-- `PreviousOnly`: versioni indicate, nessuna in supporto standard.
+- `Standard`: almeno una serie in supporto standard; si mostrano solo queste.
+- `Pro`: nessuna standard ma almeno una in Pro/ESM; si mostrano solo queste.
+- `Obsolete`: nessuna versione in standard o Pro/ESM; avviso senza elenco.
 
 Questa classificazione è derivata e non fa parte delle revisioni.
 Le versioni già selezionate restano inalterate al termine del supporto. Quando
@@ -110,12 +115,12 @@ alcuna connessione al forum.
 - `PageMetadata::from_input()`, che valida le selezioni e il link;
   `PartialEq/Eq` confrontano soltanto i valori editoriali, quindi non rilevano
   differenze dovute all'ordine, a duplicati, al parametro f o al passare del tempo.
-- `GuideSupport`, che classifica le selezioni per la futura interfaccia.
+- `GuideSupport`, che classifica le selezioni per la barra pubblica.
 - `EditorMetadata`, che raggruppa il catalogo per supporto standard e
   versioni precedenti e conserva le selezioni e il link canonico.
 
-Il modulo è ora richiamato dalle route; solo la classificazione del supporto
-per la futura barra rimane in attesa di utilizzo.
+Il modulo è richiamato dalle route di lettura e scrittura; la classificazione
+del supporto è calcolata durante la lettura, non persistita.
 
 ## Contratto JSON e compatibilità
 
@@ -151,7 +156,8 @@ di salvataggio è l'unico che mantiene pagina e storico sincronizzati.
 
 ## Pannello nell'editor
 
-Il pannello «Informazioni sulla guida» è disponibile nella creazione e modifica:
+Il pannello dei metadati (nome accessibile «Informazioni sulla guida») è
+disponibile nella creazione e modifica:
 
 - Le release in supporto standard sono immediatamente visibili, le precedenti
   sono in un elenco espandibile con il numero delle selezioni. Entrambi i gruppi
@@ -172,8 +178,27 @@ Il pannello «Informazioni sulla guida» è disponibile nella creazione e modifi
   calcolati al caricamento dell'editor; la normalizzazione resta sul server.
 
 I vecchi tag UBU/FORUM rimangono operativi e non vengono convertiti o rimossi
-automaticamente. La barra dei metadati nella pagina pubblicata è prevista
-per lo Step 4.
+automaticamente; saranno rimossi nello Step 5.
+
+## Barra nella pagina pubblicata
+
+Titolo e breadcrumb sono raggruppati a sinistra, Azioni a destra. Tra questo
+gruppo e il contenuto appare una barra solo se esiste almeno un metadato.
+Con il solo forum viene mostrato soltanto il collegamento di segnalazione;
+con le sole versioni viene mostrata soltanto l'indicazione delle versioni.
+Si mostrano solo le versioni del gruppo migliore disponibile (standard, poi
+Pro/ESM), in ordine cronologico. Se tutte le serie sono obsolete si mostra
+solo l'avviso. La barra ordinaria è responsive e usa uno sfondo discreto
+diverso nei due temi; gli avvisi mantengono i colori fissi (arancione scuro
+per Pro e rosso scuro per obsolete).
+Il link di invito porta all'editor per chi può modificare la pagina, altrimenti
+a /Partecipa. Non modifica l'HTML Markdown, la TOC o i permessi.
+
+La route legge il catalogo nella stessa transazione di pagina e metadati,
+solo se sono selezionate versioni; usa la classificazione già esistente.
+La vista storica conserva il proprio riquadro con i valori dello snapshot.
+Il sorgente e le altre viste non ereditano la barra.
+
 
 ## Scritture e snapshot
 
@@ -266,3 +291,9 @@ l'elenco e salvare; riaprire per controllare la preselezione. Provare un link
 forum non valido, eliminare entrambi i valori e verificare storico e diff.
 Con due sessioni, provare la scadenza e la riacquisizione del lock senza perdere
 i dati ancora visibili.
+
+Per lo Step 4, il test `published_metadata_bar_is_optional_and_reflects_current_support`
+verifica i casi di pubblicazione (inclusi standard, Pro e obsolete), il cambio di supporto senza nuove
+revisioni, la posizione della barra e la sua assenza nel sorgente e nello
+storico. Verificare inoltre la resa in entrambi i temi, un breadcrumb lungo,
+il menu Azioni e la TOC su schermi larghi e stretti.

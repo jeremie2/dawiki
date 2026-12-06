@@ -495,6 +495,16 @@ async fn view_page_by_path(
     } else {
         Some(page_metadata::load_current(&mut *tx, page.id).await?)
     };
+    // Only pages with selected versions need the support catalog. Read it
+    // within the same transaction, before doing Markdown rendering.
+    let guide = match metadata.as_ref() {
+        Some(metadata) if !metadata.versions().is_empty() => {
+            let catalog = page_metadata::load_catalog(&mut *tx).await?;
+            Some(metadata.guide_presentation(&catalog))
+        }
+        Some(metadata) => Some(metadata.guide_presentation(&[])),
+        None => None,
+    };
     tx.commit().await?;
 
     // Source view bypasses the parser: Tera escapes the original text.
@@ -506,8 +516,12 @@ async fn view_page_by_path(
         let rendered = render_markdown(&page.markdown)?;
         page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
     };
-    if let Some(metadata) = metadata {
-        context.insert("page_metadata", &metadata.view());
+    if let (Some(metadata), Some(guide)) = (metadata, guide) {
+        // Historical revisions retain their dedicated snapshot notice.
+        if !metadata.versions().is_empty() || metadata.forum_topic_id().is_some() {
+            context.insert("guide", &guide);
+            context.insert("page_metadata", &metadata.view());
+        }
     }
     context.insert("show_source", &show_source);
     let user = current_user(state, headers).await?;

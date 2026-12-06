@@ -11,6 +11,7 @@ pub struct UbuntuRelease {
     pub version: String,
     pub is_lts: bool,
     pub standard_supported: bool,
+    pub pro_supported: bool,
 }
 
 /// Includes old releases, but never unpublished ones. Support is derived at read time.
@@ -29,7 +30,9 @@ async fn load_catalog_on(
     sqlx::query_as::<_, UbuntuRelease>(
         "WITH clock AS (SELECT COALESCE(?, CURRENT_DATE) AS today)
          SELECT version, is_lts,
-                (clock.today < standard_support_ends_on) AS standard_supported
+                (clock.today < standard_support_ends_on) AS standard_supported,
+                (clock.today >= standard_support_ends_on AND
+                 COALESCE(clock.today < pro_support_ends_on, 0)) AS pro_supported
          FROM ubuntu_releases CROSS JOIN clock
          WHERE released_on <= clock.today
          ORDER BY released_on",
@@ -53,14 +56,21 @@ pub enum MetadataError {
     InvalidForumUrl,
 }
 
-// Used by the guide presentation in Step 4.
-#[allow(dead_code)]
-#[derive(Debug, PartialEq, Eq)]
+/// Derived presentation status; never persisted in a revision.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GuideSupport {
     Unspecified,
-    StandardOnly,
-    Mixed,
-    PreviousOnly,
+    Standard,
+    Pro,
+    Obsolete,
+}
+
+/// Filtered public presentation, not the stored editorial selections.
+#[derive(Debug, Serialize)]
+pub struct GuidePresentation {
+    pub support: GuideSupport,
+    pub versions: Vec<String>,
 }
 
 impl PageMetadata {
@@ -103,23 +113,32 @@ impl PageMetadata {
         self.forum_topic_id.map(|id| format!("https://forum.ubuntu-it.org/viewtopic.php?t={id}"))
     }
 
-    /// "Previous" means outside standard support, not necessarily end of all
-    /// security maintenance. Pro/ESM/Legacy do not count as standard support.
-    #[allow(dead_code)]
-    pub fn guide_support(&self, catalog: &[UbuntuRelease]) -> GuideSupport {
-        if self.versions.is_empty() {
-            return GuideSupport::Unspecified;
+    /// Prefer standard support, then ordinary Pro/ESM, then an obsolete
+    /// warning. Never alter the saved selections, even when dates change.
+    pub fn guide_presentation(&self, catalog: &[UbuntuRelease]) -> GuidePresentation {
+        let mut standard = Vec::new();
+        let mut pro = Vec::new();
+        // The stored order is chronological, including older single-digit years.
+        for version in &self.versions {
+            if let Some(release) = catalog.iter().find(|r| &r.version == version) {
+                if release.standard_supported {
+                    standard.push(version.clone());
+                } else if release.pro_supported {
+                    pro.push(version.clone());
+                }
+            }
         }
 
-        let supported = self.versions.iter().filter(|version| {
-            catalog.iter().any(|release| release.standard_supported && &release.version == *version)
-        }).count();
-
-        match supported {
-            0 => GuideSupport::PreviousOnly,
-            n if n == self.versions.len() => GuideSupport::StandardOnly,
-            _ => GuideSupport::Mixed,
-        }
+        let (support, versions) = if self.versions.is_empty() {
+            (GuideSupport::Unspecified, Vec::new())
+        } else if !standard.is_empty() {
+            (GuideSupport::Standard, standard)
+        } else if !pro.is_empty() {
+            (GuideSupport::Pro, pro)
+        } else {
+            (GuideSupport::Obsolete, Vec::new())
+        };
+        GuidePresentation { support, versions }
     }
 }
 
@@ -471,15 +490,25 @@ mod tests {
         assert_eq!(first.versions(), versions(&["9.10", "10.04", "24.04", "26.04"]).as_slice());
         assert_eq!(first.forum_topic_id(), Some(1));
         assert_eq!(first.forum_url().as_deref(), Some("https://forum.ubuntu-it.org/viewtopic.php?t=1"));
-        assert_eq!(first.guide_support(&catalog), GuideSupport::Mixed);
-        assert_eq!(PageMetadata::default().guide_support(&catalog), GuideSupport::Unspecified);
+        let presentation = first.guide_presentation(&catalog);
+        assert_eq!(presentation.support, GuideSupport::Standard);
+        assert_eq!(presentation.versions, versions(&["24.04", "26.04"]));
+        let pro_only = PageMetadata::from_input(&versions(&["4.10", "20.04", "18.04"]), "", &catalog).unwrap();
+        let presentation = pro_only.guide_presentation(&catalog);
+        assert_eq!(presentation.support, GuideSupport::Pro);
+        assert_eq!(presentation.versions, versions(&["18.04", "20.04"]));
+        let obsolete = PageMetadata::from_input(&versions(&["4.10", "16.04"]), "", &catalog).unwrap();
+        let presentation = obsolete.guide_presentation(&catalog);
+        assert_eq!(presentation.support, GuideSupport::Obsolete);
+        assert!(presentation.versions.is_empty());
+        assert_eq!(PageMetadata::default().guide_presentation(&catalog).support, GuideSupport::Unspecified);
         assert_eq!(
-            PageMetadata::from_input(&versions(&["20.04"]), "", &catalog).unwrap().guide_support(&catalog),
-            GuideSupport::PreviousOnly
+            PageMetadata::from_input(&versions(&["20.04"]), "", &catalog).unwrap().guide_presentation(&catalog).support,
+            GuideSupport::Pro
         );
         assert_eq!(
-            PageMetadata::from_input(&versions(&["24.04"]), "", &catalog).unwrap().guide_support(&catalog),
-            GuideSupport::StandardOnly
+            PageMetadata::from_input(&versions(&["24.04"]), "", &catalog).unwrap().guide_presentation(&catalog).support,
+            GuideSupport::Standard
         );
         for bad in ["99.99", "24.04.1", "04.10", "27.04"] {
             assert_eq!(
@@ -498,15 +527,20 @@ mod tests {
         assert!(!before.iter().any(|r| r.version == "26.10"));
 
         let metadata = PageMetadata::from_input(&versions(&["25.10"]), "", &before).unwrap();
-        assert_eq!(metadata.guide_support(&before), GuideSupport::StandardOnly);
-        assert_eq!(metadata.guide_support(&after), GuideSupport::PreviousOnly);
+        assert_eq!(metadata.guide_presentation(&before).support, GuideSupport::Standard);
+        assert_eq!(metadata.guide_presentation(&after).support, GuideSupport::Obsolete);
         assert_eq!(metadata, PageMetadata::from_input(&versions(&["25.10"]), "", &after).unwrap());
 
         let before = load_catalog_on(&mut conn, Some("2027-05-31")).await.unwrap();
         let after = load_catalog_on(&mut conn, Some("2027-06-01")).await.unwrap();
         let metadata = PageMetadata::from_input(&versions(&["22.04"]), "", &before).unwrap();
-        assert_eq!(metadata.guide_support(&before), GuideSupport::StandardOnly);
-        assert_eq!(metadata.guide_support(&after), GuideSupport::PreviousOnly);
+        assert_eq!(metadata.guide_presentation(&before).support, GuideSupport::Standard);
+        assert_eq!(metadata.guide_presentation(&after).support, GuideSupport::Pro);
+        let before = load_catalog_on(&mut conn, Some("2032-05-31")).await.unwrap();
+        let after = load_catalog_on(&mut conn, Some("2032-06-01")).await.unwrap();
+        assert_eq!(metadata.guide_presentation(&before).support, GuideSupport::Pro);
+        assert_eq!(metadata.guide_presentation(&after).support, GuideSupport::Obsolete);
+        assert_eq!(metadata, PageMetadata::from_input(&versions(&["22.04"]), "", &after).unwrap());
     }
 
     #[tokio::test]
@@ -529,6 +563,8 @@ mod tests {
         for invalid in [
             "UPDATE pages SET forum_topic_id = 0 WHERE id = 1",
             "UPDATE page_revisions SET forum_topic_id = -1 WHERE id = 1",
+            "UPDATE ubuntu_releases SET pro_support_ends_on = '2099-01-01' WHERE version = '26.10'",
+            "UPDATE ubuntu_releases SET pro_support_ends_on = '2020-01-01' WHERE version = '24.04'",
             "UPDATE pages SET forum_topic_id = 1.5 WHERE id = 1",
             "INSERT INTO page_ubuntu_releases VALUES (1, '99.99')",
             "INSERT INTO page_revision_ubuntu_releases VALUES (1, '99.99')",
