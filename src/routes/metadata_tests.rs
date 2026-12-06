@@ -300,7 +300,7 @@ fn supplied_metadata_requires_both_fields() {
 async fn editor_shows_empty_or_preselected_metadata_without_acquiring_a_lock() {
     let state = fixture().await;
     let create_html = html(pages::show_create_form(State(state.clone()), headers(1)).await.unwrap()).await;
-    assert!(create_html.contains("Informazioni sulla guida"));
+    assert!(create_html.contains(r#"id="guide-metadata""#));
     assert!(create_html.contains(r#"data-release-support="previous""#));
     assert!(create_html.contains("metadata-forum-url"));
     assert!(!create_html.lines().any(|line| line.contains(r#"name="ubuntu_versions""#) && line.contains(" checked")));
