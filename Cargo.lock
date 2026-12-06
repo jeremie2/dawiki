@@ -404,6 +404,7 @@ dependencies = [
  "tera",
  "tokio",
  "tower-http",
+ "url",
 ]
 
 [[package]]

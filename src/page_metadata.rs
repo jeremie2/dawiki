@@ -1,0 +1,378 @@
+//! Editorial metadata and the Ubuntu series catalog.
+//! HTTP handlers will integrate this model in Step 2.
+
+use sqlx::SqliteConnection;
+use url::Url;
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct UbuntuRelease {
+    pub version: String,
+    pub is_lts: bool,
+    pub standard_supported: bool,
+}
+
+/// Includes old releases, but never unpublished ones. Support is derived at read time.
+pub async fn load_catalog(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<UbuntuRelease>, sqlx::Error> {
+    load_catalog_on(connection, None).await
+}
+
+/// An explicit date makes tests independent of the machine clock.
+/// None uses SQLite's UTC current date.
+async fn load_catalog_on(
+    connection: &mut SqliteConnection,
+    as_of: Option<&str>,
+) -> Result<Vec<UbuntuRelease>, sqlx::Error> {
+    sqlx::query_as::<_, UbuntuRelease>(
+        "WITH clock AS (SELECT COALESCE(?, CURRENT_DATE) AS today)
+         SELECT version, is_lts,
+                (clock.today < standard_support_ends_on) AS standard_supported
+         FROM ubuntu_releases CROSS JOIN clock
+         WHERE released_on <= clock.today
+         ORDER BY released_on",
+    )
+    .bind(as_of)
+    .fetch_all(connection)
+    .await
+}
+
+/// Only editorial values: derived support information is never part of a snapshot.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PageMetadata {
+    // A sorted set represented as a vector for convenient rendering and comparison.
+    versions: Vec<String>,
+    forum_topic_id: Option<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MetadataError {
+    UnknownVersion(String),
+    InvalidForumUrl,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GuideSupport {
+    Unspecified,
+    StandardOnly,
+    Mixed,
+    PreviousOnly,
+}
+
+impl PageMetadata {
+    /// Validate against the catalog. Old releases are valid; unknown ones are not.
+    pub fn from_input(
+        versions: &[String],
+        forum_url: &str,
+        catalog: &[UbuntuRelease],
+    ) -> Result<Self, MetadataError> {
+        for version in versions {
+            if !catalog.iter().any(|release| &release.version == version) {
+                return Err(MetadataError::UnknownVersion(version.clone()));
+            }
+        }
+
+        let mut versions = versions.to_vec();
+        // Real Ubuntu versions have one or two year digits and two month digits.
+        // Length then lexical order is chronological (9.10 before 10.04).
+        versions.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        versions.dedup();
+
+        Ok(Self {
+            versions,
+            forum_topic_id: parse_forum_topic(forum_url)?,
+        })
+    }
+
+    pub fn versions(&self) -> &[String] {
+        &self.versions
+    }
+
+    pub fn forum_topic_id(&self) -> Option<i64> {
+        self.forum_topic_id
+    }
+
+    pub fn forum_url(&self) -> Option<String> {
+        self.forum_topic_id.map(|id| format!("https://forum.ubuntu-it.org/viewtopic.php?t={id}"))
+    }
+
+    /// "Previous" means outside standard support, not necessarily end of all
+    /// security maintenance. Pro/ESM/Legacy do not count as standard support.
+    pub fn guide_support(&self, catalog: &[UbuntuRelease]) -> GuideSupport {
+        if self.versions.is_empty() {
+            return GuideSupport::Unspecified;
+        }
+
+        let supported = self.versions.iter().filter(|version| {
+            catalog.iter().any(|release| release.standard_supported && &release.version == *version)
+        }).count();
+
+        match supported {
+            0 => GuideSupport::PreviousOnly,
+            n if n == self.versions.len() => GuideSupport::StandardOnly,
+            _ => GuideSupport::Mixed,
+        }
+    }
+}
+
+/// Store a positive SQLite integer, never user-supplied URL text.
+/// Accept only direct HTTPS topic links with one t and optionally one f.
+/// No network request: this does not establish that the topic exists.
+fn parse_forum_topic(input: &str) -> Result<Option<i64>, MetadataError> {
+    let input = input.trim_matches(' ');
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let invalid = MetadataError::InvalidForumUrl;
+    // Reject characters that URL parsers may silently normalize or decode.
+    if !input.is_ascii()
+        || input.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        || input.contains(['\\', '%', '+'])
+    {
+        return Err(invalid);
+    }
+
+    let url = Url::parse(input).map_err(|_| MetadataError::InvalidForumUrl)?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("forum.ubuntu-it.org")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.path() != "/viewtopic.php"
+        || url.fragment().is_some()
+    {
+        return Err(invalid);
+    }
+
+    // Check the original structure too: Url may normalize empty credentials,
+    // default ports, missing slashes or path dot segments.
+    let Some((base, query)) = input.split_once('?') else {
+        return Err(invalid);
+    };
+    let Some(authority) = base.strip_suffix("/viewtopic.php") else {
+        return Err(invalid);
+    };
+    if !authority.eq_ignore_ascii_case("https://forum.ubuntu-it.org") {
+        return Err(invalid);
+    }
+
+    let mut topic = None;
+    let mut forum = None;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(invalid);
+        };
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid);
+        }
+        let id = value.parse::<i64>().map_err(|_| MetadataError::InvalidForumUrl)?;
+        if id <= 0 {
+            return Err(invalid);
+        }
+        match key {
+            "t" if topic.is_none() => topic = Some(id),
+            "f" if forum.is_none() => forum = Some(id),
+            _ => return Err(invalid),
+        }
+    }
+
+    topic.map(Some).ok_or(invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
+
+    async fn database() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        pool
+    }
+
+    fn versions(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn accepts_optional_and_canonical_forum_links() {
+        assert_eq!(parse_forum_topic("").unwrap(), None);
+        assert_eq!(parse_forum_topic("   ").unwrap(), None);
+        assert_eq!(
+            parse_forum_topic("https://forum.ubuntu-it.org/viewtopic.php?f=46&t=620826").unwrap(),
+            Some(620826)
+        );
+        assert_eq!(
+            parse_forum_topic(" https://forum.ubuntu-it.org/viewtopic.php?t=000641900 ").unwrap(),
+            Some(641900)
+        );
+        assert_eq!(
+            parse_forum_topic("https://forum.ubuntu-it.org/viewtopic.php?t=641900&f=46").unwrap(),
+            Some(641900)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_ambiguous_forum_links() {
+        for input in [
+            "http://forum.ubuntu-it.org/viewtopic.php?t=1",
+            "https://forum.ubuntu-it.org.evil.test/viewtopic.php?t=1",
+            "https://forum.ubuntu-it.org@evil.test/viewtopic.php?t=1",
+            "https://user@forum.ubuntu-it.org/viewtopic.php?t=1",
+            "https://@forum.ubuntu-it.org/viewtopic.php?t=1",
+            "https://forum.ubuntu-it.org:443/viewtopic.php?t=1",
+            "https:///forum.ubuntu-it.org/viewtopic.php?t=1",
+            "https://forum.ubuntu-it.org/a/../viewtopic.php?t=1",
+            "https://forum.ubuntu-it.org/viewforum.php?t=1",
+            "https://forum.ubuntu-it.org/viewtopic.php?f=46",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1&t=1",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1&f=46&f=47",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=0",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=-1",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1.5",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=9223372036854775808",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=%31",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1#p1",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1&sid=123",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1&",
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1\n",
+            "https://forum.ubuntu-it.org\\viewtopic.php?t=1",
+        ] {
+            assert_eq!(parse_forum_topic(input), Err(MetadataError::InvalidForumUrl), "{input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_support_and_normalization() {
+        let pool = database().await;
+        let mut conn = pool.acquire().await.unwrap();
+        let catalog = load_catalog_on(&mut conn, Some("2026-12-06")).await.unwrap();
+
+        assert_eq!(catalog.len(), 45);
+        assert_eq!(catalog.first().unwrap().version, "4.10");
+        assert_eq!(catalog.last().unwrap().version, "26.10");
+        assert_eq!(
+            catalog.iter().filter(|r| r.standard_supported)
+                .map(|r| r.version.as_str()).collect::<Vec<_>>(),
+            vec!["22.04", "24.04", "26.04", "26.10"]
+        );
+
+        let first = PageMetadata::from_input(
+            &versions(&["26.04", "9.10", "10.04", "26.04", "24.04"]),
+            "https://forum.ubuntu-it.org/viewtopic.php?f=46&t=1",
+            &catalog,
+        ).unwrap();
+        let same = PageMetadata::from_input(
+            &versions(&["24.04", "10.04", "26.04", "9.10"]),
+            "https://forum.ubuntu-it.org/viewtopic.php?t=1",
+            &catalog,
+        ).unwrap();
+        assert_eq!(first, same);
+        assert_eq!(first.versions(), versions(&["9.10", "10.04", "24.04", "26.04"]).as_slice());
+        assert_eq!(first.forum_topic_id(), Some(1));
+        assert_eq!(first.forum_url().as_deref(), Some("https://forum.ubuntu-it.org/viewtopic.php?t=1"));
+        assert_eq!(first.guide_support(&catalog), GuideSupport::Mixed);
+        assert_eq!(PageMetadata::default().guide_support(&catalog), GuideSupport::Unspecified);
+        assert_eq!(
+            PageMetadata::from_input(&versions(&["20.04"]), "", &catalog).unwrap().guide_support(&catalog),
+            GuideSupport::PreviousOnly
+        );
+        assert_eq!(
+            PageMetadata::from_input(&versions(&["24.04"]), "", &catalog).unwrap().guide_support(&catalog),
+            GuideSupport::StandardOnly
+        );
+        for bad in ["99.99", "24.04.1", "04.10", "27.04"] {
+            assert_eq!(
+                PageMetadata::from_input(&versions(&[bad]), "", &catalog),
+                Err(MetadataError::UnknownVersion(bad.into()))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn support_expires_without_changing_editorial_values() {
+        let pool = database().await;
+        let mut conn = pool.acquire().await.unwrap();
+        let before = load_catalog_on(&mut conn, Some("2026-07-08")).await.unwrap();
+        let after = load_catalog_on(&mut conn, Some("2026-07-09")).await.unwrap();
+        assert!(!before.iter().any(|r| r.version == "26.10"));
+
+        let metadata = PageMetadata::from_input(&versions(&["25.10"]), "", &before).unwrap();
+        assert_eq!(metadata.guide_support(&before), GuideSupport::StandardOnly);
+        assert_eq!(metadata.guide_support(&after), GuideSupport::PreviousOnly);
+        assert_eq!(metadata, PageMetadata::from_input(&versions(&["25.10"]), "", &after).unwrap());
+
+        let before = load_catalog_on(&mut conn, Some("2027-05-31")).await.unwrap();
+        let after = load_catalog_on(&mut conn, Some("2027-06-01")).await.unwrap();
+        let metadata = PageMetadata::from_input(&versions(&["22.04"]), "", &before).unwrap();
+        assert_eq!(metadata.guide_support(&before), GuideSupport::StandardOnly);
+        assert_eq!(metadata.guide_support(&after), GuideSupport::PreviousOnly);
+    }
+
+    #[tokio::test]
+    async fn database_constraints_and_independent_snapshots() {
+        let pool = database().await;
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("INSERT INTO pages (id, path, title, markdown) VALUES (1, 'Prova', 'Prova', 'A')")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO page_revisions (id, page_id, revision_number, title, markdown)
+                     VALUES (1, 1, 1, 'Prova', 'A')")
+            .execute(&mut *conn).await.unwrap();
+
+        let topic: Option<i64> = sqlx::query_scalar("SELECT forum_topic_id FROM pages WHERE id = 1")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(topic, None);
+        let topic: Option<i64> = sqlx::query_scalar("SELECT forum_topic_id FROM page_revisions WHERE id = 1")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(topic, None);
+
+        for invalid in [
+            "UPDATE pages SET forum_topic_id = 0 WHERE id = 1",
+            "UPDATE page_revisions SET forum_topic_id = -1 WHERE id = 1",
+            "UPDATE pages SET forum_topic_id = 1.5 WHERE id = 1",
+            "INSERT INTO page_ubuntu_releases VALUES (1, '99.99')",
+            "INSERT INTO page_revision_ubuntu_releases VALUES (1, '99.99')",
+            "INSERT INTO page_ubuntu_releases VALUES (999, '24.04')",
+            "INSERT INTO page_revision_ubuntu_releases VALUES (999, '24.04')",
+        ] {
+            assert!(sqlx::query(invalid).execute(&mut *conn).await.is_err(), "{invalid}");
+        }
+
+        // Synthetic fixture: the actual write workflow belongs to Step 2.
+        for statement in [
+            "UPDATE pages SET forum_topic_id = 123 WHERE id = 1",
+            "UPDATE page_revisions SET forum_topic_id = 123 WHERE id = 1",
+            "INSERT INTO page_ubuntu_releases VALUES (1, '24.04')",
+            "INSERT INTO page_revision_ubuntu_releases VALUES (1, '24.04')",
+            "DELETE FROM page_ubuntu_releases WHERE page_id = 1",
+            "INSERT INTO page_ubuntu_releases VALUES (1, '26.04')",
+            "UPDATE pages SET forum_topic_id = NULL WHERE id = 1",
+        ] {
+            sqlx::query(statement).execute(&mut *conn).await.unwrap();
+        }
+        assert!(sqlx::query("INSERT INTO page_ubuntu_releases VALUES (1, '26.04')")
+            .execute(&mut *conn).await.is_err());
+        assert!(sqlx::query("INSERT INTO page_revision_ubuntu_releases VALUES (1, '24.04')")
+            .execute(&mut *conn).await.is_err());
+        assert!(sqlx::query("DELETE FROM ubuntu_releases WHERE version = '24.04'")
+            .execute(&mut *conn).await.is_err());
+
+        let historical: String = sqlx::query_scalar("SELECT version FROM page_revision_ubuntu_releases WHERE revision_id = 1")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(historical, "24.04");
+        let topic: Option<i64> = sqlx::query_scalar("SELECT forum_topic_id FROM page_revisions WHERE id = 1")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(topic, Some(123));
+
+        sqlx::query("DELETE FROM pages WHERE id = 1").execute(&mut *conn).await.unwrap();
+        let current_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_ubuntu_releases")
+            .fetch_one(&mut *conn).await.unwrap();
+        let historical_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_revision_ubuntu_releases")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert_eq!((current_count, historical_count), (0, 0));
+    }
+}
