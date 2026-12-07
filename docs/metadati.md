@@ -1,12 +1,14 @@
-# Metadati di pagina — Step 1, Step 2, Step 3 e Step 4
+# Metadati di pagina — refactoring completo
 
 Il primo step ha definito il modello dati e le regole di validazione.
 Il secondo integra i metadati nella creazione, modifica, lettura e nel ciclo
 delle revisioni. Il terzo aggiunge i controlli nell'editor di creazione e
 modifica. Il quarto presenta i metadati nella pagina pubblicata e raggruppa
 titolo e breadcrumb. Una migrazione aggiuntiva dello Step 4 completa il
-catalogo con le scadenze Pro/ESM. Il parser dei tag speciali rimane invariato; la vista storica e il diff mostrano le
-informazioni strutturate dei rispettivi snapshot.
+catalogo con le scadenze Pro/ESM. Il quinto rimuove i tag UBU e FORUM
+da entrambi i parser, conservando IND. Il sesto consolida i test e la
+documentazione. La vista storica e il diff mostrano le informazioni
+strutturate dei rispettivi snapshot.
 
 ## Schema
 
@@ -300,3 +302,19 @@ verifica i casi di pubblicazione (inclusi standard, Pro e obsolete), il cambio d
 revisioni, la posizione della barra e la sua assenza nel sorgente e nello
 storico. Verificare inoltre la resa in entrambi i temi, un breadcrumb lungo,
 il menu Azioni e la TOC su schermi larghi e stretti.
+
+
+### Collaudo finale dello Step 6
+
+Il nuovo test `tests/metadata_migrations.py` usa soltanto la libreria
+standard di Python 3 e database SQLite in memoria. Esegue i file SQL reali
+su schema vuoto e su schema precedente popolato; verifica la conservazione
+di pagine, revisioni, utenti, sessioni e blocchi, la migrazione Pro/ESM,
+i vincoli e l'integrità. Non avvia Rust, non simula il registro delle
+migrazioni SQLx e non modifica file di database locali.
+
+    python3 tests/metadata_migrations.py
+    node tests/wiki_index_ui.cjs
+
+La checklist pre-merge completa, inclusi i test Rust da eseguire
+sulla macchina di sviluppo, è in [collaudo_metadati.md](collaudo_metadati.md).

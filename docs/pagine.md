@@ -15,7 +15,7 @@ SQLite -> render_markdown() -> HTML + indice -> Tera -> pagina
 
 ## Lettura e rendering
 
-`view_page_by_path()` recupera titolo, Markdown, protezione e, per la vista normale, i metadati nella stessa transazione di lettura. Se sono indicate versioni Ubuntu, legge anche il catalogo nella transazione per derivare lo stato del supporto standard. La barra dei metadati viene resa da Tera prima di `site-main`, solo quando è presente almeno un valore; non compare nel sorgente o nello storico. Titolo e breadcrumb sono raggruppati nella colonna sinistra della riga delle azioni. `render_markdown()` restituisce due stringhe temporanee (`html` e `toc_html`). `page_view_context()` costruisce i dati per Tera, inclusi i breadcrumb; il contesto di navigazione dipende dalla sessione. Il template usa `safe` soltanto per i risultati HTML già sanificati dal parser.
+`view_page_by_path()` recupera titolo, Markdown, protezione e, per la vista normale, i metadati nella stessa transazione di lettura. Se sono indicate versioni Ubuntu, legge anche il catalogo nella transazione per derivare lo stato del supporto standard, Pro/ESM oppure obsoleto. La barra dei metadati viene resa da Tera prima di `site-main`, solo quando è presente almeno un valore; non compare nel sorgente o nello storico. Titolo e breadcrumb sono raggruppati nella colonna sinistra della riga delle azioni. `render_markdown()` restituisce due stringhe temporanee (`html` e `toc_html`). `page_view_context()` costruisce i dati per Tera, inclusi i breadcrumb; il contesto di navigazione dipende dalla sessione. Il template usa `safe` soltanto per i risultati HTML già sanificati dal parser. UBU e FORUM non sono più tag speciali: solo IND e le sue varianti restano nel Markdown.
 
 ## Sorgente Markdown
 
