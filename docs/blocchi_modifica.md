@@ -139,19 +139,20 @@ revisione corrente e permesso di modifica.
 ```text
 BEGIN
   DELETE del blocco valido (RETURNING page_id)
-  UPDATE della pagina, se il Markdown è cambiato
+  UPDATE della pagina e dei metadati, se almeno un valore è cambiato
   INSERT della revisione, solo se necessario
 COMMIT
 ```
 
 Fino al COMMIT nessun altro scrittore può acquisire il blocco consumato.
 Se l'UPDATE o l'INSERT fallisce, il rollback ripristina anche il blocco.
-Se il Markdown è identico, si libera il blocco senza creare revisioni.
+Se il Markdown e i metadati normalizzati sono identici, si libera il blocco senza creare revisioni. Un errore di validazione dei metadati dopo il consumo del blocco annulla la transazione, conservando il lock.
 Il POST senza un blocco valido non salva nulla, nemmeno se arriva da
-un amministratore. Un errore lascia il testo nell’editor.
+un amministratore. Un errore lascia il testo e i metadati nell’editor.
 
 Il ripristino esclude i blocchi attivi direttamente nella sua istruzione
-UPDATE, anche se la conferma era stata aperta prima dell'acquisizione.
+di guardia (UPDATE senza cambiamenti), prima di confrontare gli snapshot,
+anche se la conferma era stata aperta prima dell'acquisizione.
 Il GET di ripristino mostra anch'esso un messaggio se la pagina è occupata.
 La lettura ordinaria, il sorgente, la cronologia e i diff rimangono pubblici.
 
@@ -166,12 +167,19 @@ Il file `static/js/edit_lock.js` coordina il ciclo di vita del blocco.
 
 - Il server comunica la durata del blocco (300 secondi), oltre alla
   scadenza UTC memorizzata in SQLite.
+  Se la pagina è già occupata, il POST di acquisizione restituisce HTTP 409
+  con JSON (`code: "lock_held"`, `nickname`, `expires_at` ISO 8601 con
+  suffisso Z, `message` testuale di fallback). Il browser usa
+  `Intl.DateTimeFormat` per mostrare la scadenza nel fuso orario del dispositivo,
+  includendo l'ora legale quando applicabile. Gli altri conflitti restano
+  messaggi testuali. La conversione è esclusivamente di presentazione:
+  countdown, rinnovo, confronto e scadenza del lock continuano come prima.
 - Il client calcola un conto alla rovescia prudenziale a partire
   dall'inizio della richiesta, non dalla ricezione della risposta.
   Sottrae anche un secondo, per la precisione dei timestamp SQLite.
   Usa il minore fra il tempo restante calcolato con l'orologio
   di sistema e quello monotono (`performance.now()`).
-- Ogni 30 secondi controlla se ci sono state interazioni con l’editor
+- Ogni 30 secondi controlla se ci sono state interazioni con l’editor (incluse le modifiche ai metadati)
   dopo l'ultimo rinnovo confermato e negli ultimi 60 secondi. Solo se
   la scheda è visibile e c'è attività recente invia un nuovo POST a
   `/~blocco/rinnova`. Il semplice fatto di lasciare una scheda
@@ -181,14 +189,16 @@ Il file `static/js/edit_lock.js` coordina il ciclo di vita del blocco.
 - Un rinnovo fallito per problemi di rete conserva la scadenza
   già nota; non concede altri cinque minuti senza risposta del server.
 - Alla scadenza il testo e il commento diventano in sola lettura,
-  ma sono ancora selezionabili e copiabili. Si disabilita Salva.
+  ma sono ancora selezionabili e copiabili. Le caselle delle versioni
+  diventano non modificabili e il link del forum rimane copiabile in sola
+  lettura. Si disabilita Salva.
   Riacquisisci blocco tenta una nuova acquisizione usando l'id e la
   revisione originali, senza ricaricare la pagina.
 
 Per esempio, ciao comincia a modificare la revisione 7. Se lascia passare
 cinque minuti senza attività e bau modifica e salva la revisione 8,
 ciao non potrà riacquisire il blocco sulla revisione 7. Il suo testo
-rimane disponibile per il confronto e il recupero manuale. Se invece
+e i suoi metadati rimangono disponibili per il confronto e il recupero manuale. Se invece
 nessuno ha salvato nel frattempo e il blocco è libero, ciao può
 riacquisirlo e continuare da dove era arrivato.
 
@@ -204,7 +214,7 @@ operazioni di rete. Le richieste dei blocchi hanno un timeout di rete
 di dieci secondi. Il rinnovo è sospeso durante il salvataggio.
 
 Non esiste ancora un salvataggio locale persistente delle bozze: non
-ricaricare o chiudere una scheda contenente testo non salvato.
+ricaricare o chiudere una scheda contenente testo o metadati non salvati.
 
 ## 7. Sviluppi successivi
 

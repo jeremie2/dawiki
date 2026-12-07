@@ -12,6 +12,17 @@
         <p><a href="{{ history_url }}">Revisioni</a> · <a href="{{ page_url }}">Visualizza pagina</a></p>
         {% if old_title != new_title %}<p>Titolo: {{ old_title }} → {{ new_title }}</p>{% endif %}
     </div>
+    {% if versions_changed or forum_changed %}
+    <section aria-label="Differenze nei metadati">
+        <h2>Metadati della guida</h2>
+        {% if versions_changed %}
+        <p><strong>Versioni Ubuntu:</strong> {% if old_metadata.versions %}{{ old_metadata.versions | join(sep=", ") }}{% else %}Non indicate{% endif %} → {% if new_metadata.versions %}{{ new_metadata.versions | join(sep=", ") }}{% else %}Non indicate{% endif %}</p>
+        {% endif %}
+        {% if forum_changed %}
+        <p><strong>Discussione forum:</strong> {% if old_metadata.forum_url %}<a href="{{ old_metadata.forum_url }}">{{ old_metadata.forum_url }}</a>{% else %}Non indicata{% endif %} → {% if new_metadata.forum_url %}<a href="{{ new_metadata.forum_url }}">{{ new_metadata.forum_url }}</a>{% else %}Non indicata{% endif %}</p>
+        {% endif %}
+    </section>
+    {% endif %}
     {% if same_markdown %}<p>Nessuna differenza nel sorgente Markdown.</p>{% else %}
     <p>− Righe eliminate · + Righe aggiunte</p>
     <div class="revision-diff" role="region" aria-label="Differenze nel sorgente Markdown" tabindex="0">

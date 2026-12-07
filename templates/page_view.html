@@ -13,6 +13,28 @@
     {% endfor %}
 {% endblock breadcrumb %}
 
+{% block page_metadata_bar %}
+    {% if guide is defined %}
+        <section class="guide-metadata-bar{% if guide.support == "pro" %} guide-metadata-pro{% elif guide.support == "obsolete" %} guide-metadata-obsolete{% endif %}" aria-label="Informazioni sulla guida">
+            {% if guide.support == "standard" %}
+                <div class="guide-metadata-versions">Guida testata con Ubuntu: <strong>{{ guide.versions | join(sep=" · ") }}</strong></div>
+            {% elif guide.support == "pro" or guide.support == "obsolete" %}
+                <div class="guide-metadata-versions">
+                    {% if guide.support == "pro" %}
+                        ⚠️ <strong>Guida non verificata da molto tempo.</strong> Può contenere informazioni utili per versioni Ubuntu Pro: <strong>{{ guide.versions | join(sep=" · ") }}</strong>.
+                    {% else %}
+                        🛑 <strong>Guida verificata con versioni obsolete di Ubuntu</strong>, potrebbe non essere più valida.
+                    {% endif %}
+                    Vuoi contribuire ad aggiornarla? <a href="{% if can_edit_page %}{{ edit_url }}{% else %}/Partecipa{% endif %}">Clicca qui!</a>
+                </div>
+            {% endif %}
+            {% if page_metadata.forum_url %}
+                <p class="guide-metadata-forum">Problemi nella pagina? <a href="{{ page_metadata.forum_url }}">Segnala qui.</a></p>
+            {% endif %}
+        </section>
+    {% endif %}
+{% endblock page_metadata_bar %}
+
 {% block content %}
     {% if show_revision %}
         <section class="revision-notice" aria-label="Informazioni sulla revisione">
@@ -23,6 +45,8 @@
             {% endif %}
             <p>Revisione {{ revision.revision_number }} — <time data-relative-date datetime="{{ revision.created_at | replace(from=" ", to="T") }}Z" title="{{ revision.created_at }} (UTC)">{{ revision.created_at }} (UTC)</time> — {{ revision.author | default(value="Non disponibile") }}</p>
             {% if revision.comment %}<p>Commento: {{ revision.comment }}</p>{% endif %}
+            {% if page_metadata.versions %}<p>Versioni Ubuntu: {{ page_metadata.versions | join(sep=", ") }}</p>{% endif %}
+            {% if page_metadata.forum_url %}<p>Discussione forum: <a href="{{ page_metadata.forum_url }}">{{ page_metadata.forum_url }}</a></p>{% endif %}
             <p><a href="{{ page_url }}">Visualizza pagina</a> · <a href="{{ history_url }}">Revisioni</a></p>
         </section>
     {% endif %}

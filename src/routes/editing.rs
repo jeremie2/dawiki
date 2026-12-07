@@ -9,11 +9,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path};
+use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path,
+    page_metadata::{self, EditorMetadata, MetadataInput}, revision_store};
 use super::{
     auth::{current_user, edit_form_token},
     pages::{
-        append_revision, can_edit_protected, insert_navigation_context,
+        can_edit_protected, insert_navigation_context,
         normalize_revision_comment, page_editor_context, render_template,
         AppResult, SavePageResponse,
     },
@@ -30,13 +31,14 @@ pub async fn show_edit_form(
     };
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let mut tx = state.database.begin().await?;
     let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
         "SELECT p.id, p.markdown, p.is_protected,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p WHERE p.path = ?",
     )
     .bind(&path)
-    .fetch_optional(&state.database)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some((page_id, markdown, protection, base_revision)) = row else {
         return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
@@ -45,8 +47,14 @@ pub async fn show_edit_form(
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
 
+    // Read the text, base revision and metadata in one consistent snapshot.
+    let metadata = page_metadata::load_current(&mut *tx, page_id).await?;
+    let editor_metadata = EditorMetadata::load(&mut *tx, &metadata).await?;
+    tx.commit().await?;
+
     let mut context = page_editor_context(&format!("Modifica /{path}"), "edit", &path, &markdown);
     insert_navigation_context(&mut context, Some(&user));
+    context.insert("editor_metadata", &editor_metadata);
     context.insert("edit_page_id", &page_id);
     context.insert("edit_base_revision", &base_revision);
     context.insert("edit_csrf", &edit_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
@@ -70,6 +78,14 @@ struct LockResponse {
     duration_seconds: u64,
 }
 
+#[derive(Serialize)]
+struct LockConflictResponse {
+    code: &'static str,
+    nickname: String,
+    expires_at: String,
+    message: String,
+}
+
 /// Reserves the exact revision loaded by the browser.
 pub async fn acquire_lock(
     State(state): State<Arc<AppState>>,
@@ -91,11 +107,21 @@ pub async fn acquire_lock(
             duration_seconds: edit_locks::LOCK_DURATION_SECONDS,
         }).into_response()),
         None => {
-            let message = match edit_locks::active_lock(&mut connection, request.page_id).await? {
-                Some(lock) => format!("Pagina in modifica da {}. Scadenza del blocco: {} UTC. Riprova più tardi.", lock.nickname, lock.expires_at),
-                None => "Impossibile acquisire il blocco: la pagina, la revisione o i permessi sono cambiati. Riapri l’editor.".into(),
-            };
-            Ok((StatusCode::CONFLICT, message).into_response())
+            match edit_locks::active_lock(&mut connection, request.page_id).await? {
+                Some(lock) => {
+                    // SQLite stores UTC without an offset. Send an unambiguous
+                    // ISO timestamp so the browser can display its local time.
+                    let expires_at = format!("{}Z", lock.expires_at.replace(' ', "T"));
+                    let message = format!("Pagina in modifica da {}. Scadenza del blocco: {} UTC. Riprova più tardi.", lock.nickname, lock.expires_at);
+                    Ok((StatusCode::CONFLICT, Json(LockConflictResponse {
+                        code: "lock_held",
+                        nickname: lock.nickname,
+                        expires_at,
+                        message,
+                    })).into_response())
+                }
+                None => Ok((StatusCode::CONFLICT, "Impossibile acquisire il blocco: la pagina, la revisione o i permessi sono cambiati. Riapri l’editor.").into_response()),
+            }
         }
     }
 }
@@ -157,6 +183,8 @@ pub struct EditPagePayload {
     markdown: String,
     #[serde(default)]
     comment: String,
+    #[serde(default)]
+    metadata: Option<MetadataInput>,
     page_id: i64,
     base_revision: i64,
     token: String,
@@ -188,19 +216,15 @@ pub async fn update_page(
         return Ok((StatusCode::CONFLICT, "Blocco scaduto o non valido, revisione cambiata o permessi revocati. Il testo non è stato salvato. Puoi tentare di riacquisire il blocco senza ricaricare la pagina.").into_response());
     };
 
-    let result = sqlx::query(
-        "UPDATE pages SET markdown = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND markdown <> ?",
-    )
-    .bind(&payload.markdown)
-    .bind(page_id)
-    .bind(&payload.markdown)
-    .execute(&mut *tx)
-    .await?;
-
-    if result.rows_affected() == 1 {
-        append_revision(&mut tx, page_id, user.id, comment).await?;
-    }
+    // Validate after the guarded first write. On error the transaction rolls
+    // back, including consumption of the lock.
+    let metadata = match payload.metadata.as_ref() {
+        Some(input) => Some(input.validate(&mut *tx).await?),
+        None => None,
+    };
+    revision_store::update_snapshot(
+        &mut tx, page_id, None, &payload.markdown, metadata.as_ref(), user.id, comment,
+    ).await?;
     tx.commit().await?;
     Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())
 }

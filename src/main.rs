@@ -3,7 +3,9 @@ mod edit_locks;
 mod error;
 mod html_sanitizer;
 mod markdown;
+mod page_metadata;
 mod page_path;
+mod revision_store;
 mod routes;
 
 use crate::app_state::AppState;

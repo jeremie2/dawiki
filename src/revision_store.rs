@@ -1,0 +1,71 @@
+//! Shared transactional write operations for page snapshots.
+//! The caller must acquire the write guard before invoking these functions.
+
+use crate::page_metadata::{self, PageMetadata};
+use sqlx::{Sqlite, Transaction};
+
+/// Append title, Markdown, forum topic and all selected series atomically.
+pub async fn append_revision(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    author_id: i64,
+    comment: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let revision_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO page_revisions
+             (page_id, revision_number, title, markdown, author_id, created_at, comment, forum_topic_id)
+         SELECT id, (SELECT COALESCE(MAX(revision_number), 0) + 1
+                     FROM page_revisions WHERE page_id = pages.id),
+                title, markdown, ?, updated_at, ?, forum_topic_id
+         FROM pages WHERE id = ?
+         RETURNING id",
+    )
+    .bind(author_id)
+    .bind(comment)
+    .bind(page_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    page_metadata::snapshot_releases(tx, page_id, revision_id).await
+}
+
+/// Apply an edit or restore after the caller has serialized and authorized the write.
+/// None for title or metadata means that part of the current snapshot is retained.
+pub async fn update_snapshot(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    title: Option<&str>,
+    markdown: &str,
+    metadata: Option<&PageMetadata>,
+    author_id: i64,
+    comment: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let (old_title, old_markdown) = sqlx::query_as::<_, (String, String)>(
+        "SELECT title, markdown FROM pages WHERE id = ?",
+    )
+    .bind(page_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let title = title.unwrap_or(&old_title);
+    let metadata_changed = match metadata {
+        Some(value) => &page_metadata::load_current(&mut **tx, page_id).await? != value,
+        None => false,
+    };
+
+    if title == old_title.as_str() && markdown == old_markdown.as_str() && !metadata_changed {
+        return Ok(false);
+    }
+
+    sqlx::query("UPDATE pages SET title = ?, markdown = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(title)
+        .bind(markdown)
+        .bind(page_id)
+        .execute(&mut **tx)
+        .await?;
+
+    if let Some(value) = metadata.filter(|_| metadata_changed) {
+        page_metadata::replace_current(tx, page_id, value).await?;
+    }
+
+    append_revision(tx, page_id, author_id, comment).await?;
+    Ok(true)
+}

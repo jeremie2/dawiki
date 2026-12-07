@@ -57,7 +57,7 @@ const editLease = (() => {
     function render() {
         if (token && !saving && remaining() <= 0) {
             token = null;
-            message = "Blocco scaduto. Il testo è ancora qui: prova a riacquisirlo.";
+            message = "Blocco scaduto. Il testo e i metadati sono ancora qui: prova a riacquisirlo.";
             networkWarning = "";
         }
 
@@ -71,6 +71,7 @@ const editLease = (() => {
         markdown.readOnly = !editable;
         comment.readOnly = !editable;
         formatButtons.forEach(button => button.disabled = !editable);
+        guideMetadata.setEditable(editable);
 
         countdown.hidden = !active;
         if (active) {
@@ -120,6 +121,25 @@ const editLease = (() => {
         lastActivity = Date.now();
     }
 
+    function acquireErrorMessage(response) {
+        const data = response.data;
+        if (response.status === 409 && data?.code === "lock_held"
+            && typeof data.nickname === "string" && typeof data.expires_at === "string") {
+            const date = new Date(data.expires_at);
+            if (Number.isFinite(date.getTime())) {
+                // No fixed time zone: use the device's local time (including DST).
+                const formatted = new Intl.DateTimeFormat("it-IT", {
+                    day: "2-digit", month: "2-digit", year: "numeric",
+                    hour: "2-digit", minute: "2-digit", second: "2-digit",
+                    hourCycle: "h23"
+                }).format(date);
+                return `Pagina in modifica da ${data.nickname}. Scadenza del blocco: ${formatted} (ora locale). Riprova più tardi.`;
+            }
+            if (typeof data.message === "string") return data.message;
+        }
+        return response.text || "Impossibile acquisire il blocco. Riprova più tardi.";
+    }
+
     async function acquire() {
         if (pending || saving || closed || token) return;
         pending = true;
@@ -131,7 +151,7 @@ const editLease = (() => {
         try {
             const response = await post("/~blocco/acquisisci", identity);
             if (!response.ok) {
-                message = response.text || "Impossibile acquisire il blocco. Riprova più tardi.";
+                message = acquireErrorMessage(response);
                 return;
             }
             const data = response.data;
@@ -245,7 +265,7 @@ const editLease = (() => {
     };
 
     // Only deliberate editor interactions count, not an idle open tab.
-    for (const event of ["input", "keydown", "pointerdown", "wheel"]) {
+    for (const event of ["input", "change", "keydown", "pointerdown", "wheel"]) {
         form.addEventListener(event, noteActivity);
     }
 

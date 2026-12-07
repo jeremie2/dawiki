@@ -301,3 +301,122 @@
     font: inherit;
     cursor: pointer;
 }
+
+/* Editorial metadata: independent of the Markdown, visible in all editor modes. */
+.editor-metadata {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+    margin-top: 20px;
+    padding: 16px;
+    border-radius: 10px;
+    background: var(--panel-background);
+    color: var(--panel-text);
+}
+
+.editor-metadata h2 {
+    margin: 0;
+    font-size: 1.2rem;
+}
+
+.metadata-release-field {
+    min-width: 0;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--panel-accent);
+    border-radius: 8px;
+}
+
+.metadata-release-field legend,
+.metadata-group-label {
+    font-weight: 600;
+}
+
+.metadata-help,
+.metadata-selection-summary {
+    margin: 4px 0 10px;
+    font-size: 0.9em;
+}
+
+.metadata-release-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr));
+    gap: 8px 12px;
+}
+
+.metadata-release-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 30px;
+    cursor: pointer;
+}
+
+.metadata-release-option input {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    accent-color: #d05d19;
+}
+
+.metadata-release-option:has(input:disabled) {
+    cursor: default;
+}
+
+.metadata-previous {
+    margin-top: 14px;
+    border-top: 1px solid var(--panel-accent);
+    padding-top: 12px;
+}
+
+.metadata-previous summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.metadata-count {
+    font-weight: normal;
+    font-size: 0.9em;
+}
+
+.metadata-previous[open] .metadata-release-grid {
+    margin-top: 8px;
+}
+
+.metadata-selection-summary {
+    min-height: 1.2em;
+    margin: 12px 0 0;
+}
+
+.metadata-forum-field {
+    display: grid;
+    min-width: 0;
+    gap: 6px;
+}
+
+#metadata-forum-url {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid #d05d19;
+    border-radius: 6px;
+    background: #303038;
+    color: #e1e1e1;
+    font: inherit;
+}
+
+#metadata-forum-url::placeholder {
+    color: #b8b8b8;
+}
+
+@media (prefers-color-scheme: light) {
+    #metadata-forum-url {
+        background: #fff;
+        color: #222;
+    }
+
+    #metadata-forum-url::placeholder {
+        color: #666;
+    }
+}

@@ -1,0 +1,467 @@
+//! Exercise the real HTTP handlers against an isolated, migrated SQLite database.
+
+use super::{auth, editing, pages};
+use crate::{app_state::AppState, edit_locks, error::AppError, page_metadata};
+use axum::{
+    body::to_bytes,
+    extract::{Form, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::SqlitePoolOptions;
+use std::sync::Arc;
+
+async fn fixture() -> Arc<AppState> {
+    let database = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await.unwrap();
+    sqlx::migrate!().run(&database).await.unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, nickname, email, role) VALUES
+         (1, 'ciao', 'ciao@example.com', 'user'),
+         (2, 'bau', 'bau@example.com', 'admin')",
+    ).execute(&database).await.unwrap();
+
+    for (id, token) in [(1_i64, "a".repeat(64)), (2, "b".repeat(64))] {
+        sqlx::query(
+            "INSERT INTO user_sessions (user_id, token_hash, expires_at)
+             VALUES (?, ?, datetime('now', '+1 day'))",
+        ).bind(id).bind(format!("{:x}", Sha256::digest(token.as_bytes())))
+            .execute(&database).await.unwrap();
+    }
+    Arc::new(AppState {
+        database,
+        tera: tera::Tera::new("templates/**/*").unwrap(),
+    })
+}
+
+fn headers(user: i64) -> HeaderMap {
+    let token = if user == 1 { "a".repeat(64) } else { "b".repeat(64) };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, HeaderValue::from_str(&format!("dawiki_session={token}")).unwrap());
+    headers
+}
+
+fn metadata(versions: &[&str], topic: &str) -> Value {
+    json!({"versions": versions, "forum_url": topic})
+}
+
+async fn create(state: &Arc<AppState>, path: &str, input: Option<Value>) -> Result<Response, AppError> {
+    let mut payload = json!({"path": path, "markdown": "Testo invariato", "comment": "Prima revisione"});
+    if let Some(input) = input {
+        payload["metadata"] = input;
+    }
+    pages::create_page(State(state.clone()), headers(1), Json(serde_json::from_value(payload).unwrap())).await
+}
+
+async fn lease(state: &Arc<AppState>, page: i64, user: i64, revision: i64) -> String {
+    let mut conn = state.database.acquire().await.unwrap();
+    edit_locks::acquire(&mut conn, page, user, revision).await.unwrap().unwrap().token
+}
+
+async fn save(
+    state: &Arc<AppState>, page: i64, user: i64, revision: i64, token: &str,
+    markdown: &str, input: Option<Value>,
+) -> Result<Response, AppError> {
+    let headers = headers(user);
+    let mut payload = json!({
+        "page_id": page, "base_revision": revision, "token": token,
+        "csrf": auth::edit_form_token(&headers).unwrap(),
+        "markdown": markdown, "comment": "Modifica"
+    });
+    if let Some(input) = input {
+        payload["metadata"] = input;
+    }
+    editing::update_page(
+        State(state.clone()), Path("Prova".to_string()), headers,
+        Json(serde_json::from_value(payload).unwrap()),
+    ).await
+}
+
+async fn restore(
+    state: &Arc<AppState>, page: i64, user: i64, current: i64, number: i64,
+) -> Result<Response, AppError> {
+    let headers = headers(user);
+    let form = json!({
+        "page_id": page, "expected_revision": current,
+        "csrf": auth::restore_form_token(&headers).unwrap(), "comment": ""
+    });
+    pages::restore_revision(
+        State(state.clone()), Path((number, "Prova".to_string())), headers,
+        Form(serde_json::from_value(form).unwrap()),
+    ).await
+}
+
+async fn current_number(state: &Arc<AppState>, page: i64) -> i64 {
+    sqlx::query_scalar("SELECT MAX(revision_number) FROM page_revisions WHERE page_id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap()
+}
+
+async fn current_metadata(state: &Arc<AppState>, page: i64) -> page_metadata::PageMetadata {
+    let mut connection = state.database.acquire().await.unwrap();
+    page_metadata::load_current(&mut connection, page).await.unwrap()
+}
+
+async fn historical_metadata(state: &Arc<AppState>, page: i64, number: i64) -> page_metadata::PageMetadata {
+    let mut connection = state.database.acquire().await.unwrap();
+    let id: i64 = sqlx::query_scalar(
+        "SELECT id FROM page_revisions WHERE page_id = ? AND revision_number = ?",
+    ).bind(page).bind(number).fetch_one(&mut *connection).await.unwrap();
+    page_metadata::load_revision(&mut connection, id).await.unwrap()
+}
+
+async fn html(response: Response) -> String {
+    assert_eq!(response.status(), StatusCode::OK);
+    String::from_utf8(to_bytes(response.into_body(), 2_000_000).await.unwrap().to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn metadata_only_edits_diff_and_restore_are_revisioned() {
+    let state = fixture().await;
+    // A different page also has revision 1 and must not share metadata.
+    assert_eq!(create(&state, "Altra", None).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(create(&state, "Prova", Some(metadata(
+        &["24.04", "22.04", "24.04"], "https://forum.ubuntu-it.org/viewtopic.php?f=46&t=620826",
+    ))).await.unwrap().status(), StatusCode::OK);
+    let page = 2;
+    let first = current_metadata(&state, page).await;
+    assert_eq!(first.versions(), &["22.04".to_string(), "24.04".to_string()]);
+    assert_eq!(first.forum_topic_id(), Some(620826));
+    assert_eq!(first, historical_metadata(&state, page, 1).await);
+    assert_eq!(historical_metadata(&state, 1, 1).await, page_metadata::PageMetadata::default());
+
+    let token = lease(&state, page, 1, 1).await;
+    let second_input = metadata(&["20.04", "24.04"], "https://forum.ubuntu-it.org/viewtopic.php?t=641900");
+    assert_eq!(save(&state, page, 1, 1, &token, "Testo invariato", Some(second_input)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 2);
+    let second = current_metadata(&state, page).await;
+    assert_ne!(first, second);
+    assert_eq!(second, historical_metadata(&state, page, 2).await);
+    assert_eq!(first, historical_metadata(&state, page, 1).await);
+
+    let old_html = html(pages::view_revision(
+        State(state.clone()), Path((1, "Prova".into())), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(old_html.contains("22.04") && old_html.contains("620826"));
+    assert!(!old_html.contains("641900"));
+    let diff_html = html(pages::view_diff(
+        State(state.clone()), Path("Prova".into()),
+        Query(serde_json::from_value(json!({"old": 1, "new": 2})).unwrap()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(diff_html.contains("Metadati della guida"));
+    assert!(diff_html.contains("620826") && diff_html.contains("641900"));
+    assert!(diff_html.contains("Nessuna differenza nel sorgente Markdown."));
+
+    // Order, duplicates or a cosmetic URL change are not an editorial change.
+    let before: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap();
+    let token = lease(&state, page, 1, 2).await;
+    assert_eq!(save(&state, page, 1, 2, &token, "Testo invariato", Some(metadata(
+        &["24.04", "20.04", "20.04"], "https://forum.ubuntu-it.org/viewtopic.php?f=46&t=0641900",
+    ))).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 2);
+    let after: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap();
+    assert_eq!(before, after);
+    // The no-op consumed its lease; this other user can acquire immediately.
+    let token = lease(&state, page, 2, 2).await;
+    assert_eq!(restore(&state, page, 1, 2, 1).await.unwrap().status(), StatusCode::CONFLICT);
+    {
+        let mut conn = state.database.acquire().await.unwrap();
+        assert!(edit_locks::release(&mut conn, page, 2, &token).await.unwrap());
+    }
+
+    // Metadata-only restore, then identical restore.
+    assert_eq!(restore(&state, page, 1, 2, 1).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(current_number(&state, page).await, 3);
+    assert_eq!(current_metadata(&state, page).await, first);
+    assert_eq!(historical_metadata(&state, page, 3).await, first);
+    let stale = restore(&state, page, 1, 2, 1).await.unwrap();
+    assert_eq!(stale.headers().get(header::LOCATION).unwrap().to_str().unwrap(), "/~ripristina/1/Prova?changed=1");
+    // Set an old timestamp in this synthetic fixture to detect accidental updates
+    // even if the operations execute within the same second.
+    sqlx::query("UPDATE pages SET updated_at = '2000-01-01 00:00:00' WHERE id = ?")
+        .bind(page).execute(&state.database).await.unwrap();
+    assert_eq!(restore(&state, page, 1, 3, 1).await.unwrap().status(), StatusCode::SEE_OTHER);
+    let unchanged_date: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap();
+    assert_eq!(unchanged_date, "2000-01-01 00:00:00");
+    assert_eq!(current_number(&state, page).await, 3);
+
+    // A legacy editor sends no metadata; text edits preserve and snapshot it.
+    let token = lease(&state, page, 1, 3).await;
+    assert_eq!(save(&state, page, 1, 3, &token, "Nuovo testo", None).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 4);
+    assert_eq!(historical_metadata(&state, page, 4).await, first);
+
+    // Explicit empty fields clear metadata and are snapshotted.
+    let token = lease(&state, page, 1, 4).await;
+    assert_eq!(save(&state, page, 1, 4, &token, "Nuovo testo", Some(metadata(&[], ""))).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 5);
+    assert_eq!(current_metadata(&state, page).await, page_metadata::PageMetadata::default());
+    assert_eq!(historical_metadata(&state, page, 5).await, page_metadata::PageMetadata::default());
+    assert_eq!(historical_metadata(&state, page, 1).await, first);
+    assert_eq!(historical_metadata(&state, page, 2).await, second);
+}
+
+#[tokio::test]
+async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
+    let state = fixture().await;
+    let invalid = metadata(&["99.99"], "");
+    assert!(matches!(create(&state, "Prova", Some(invalid.clone())).await, Err(AppError::InvalidMetadata(_))));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages").fetch_one(&state.database).await.unwrap();
+    assert_eq!(count, 0);
+    assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
+    let token = lease(&state, 1, 1, 1).await;
+
+    // Unauthorized user and stale revision cannot consume the genuine lease.
+    let valid = metadata(&["24.04"], "https://forum.ubuntu-it.org/viewtopic.php?t=620826");
+    assert_eq!(save(&state, 1, 2, 1, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::CONFLICT);
+    assert_eq!(save(&state, 1, 1, 2, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::CONFLICT);
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(invalid)).await, Err(AppError::InvalidMetadata(_))));
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(metadata(&[], "https://evil.test/viewtopic.php?t=1"))).await, Err(AppError::InvalidMetadata(_))));
+
+    // Force a database error at the last snapshot write, after updating current state.
+    sqlx::query(
+        "CREATE TRIGGER fail_snapshot BEFORE INSERT ON page_revision_ubuntu_releases
+         BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+    ).execute(&state.database).await.unwrap();
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(valid.clone())).await, Err(AppError::Internal(_))));
+    assert_eq!(current_number(&state, 1).await, 1);
+    let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id = 1").fetch_one(&state.database).await.unwrap();
+    assert_eq!(markdown, "Testo invariato");
+    assert_eq!(current_metadata(&state, 1).await, page_metadata::PageMetadata::default());
+    sqlx::query("DROP TRIGGER fail_snapshot").execute(&state.database).await.unwrap();
+
+    // The original lock was restored by rollback, so the same token works.
+    assert_eq!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, 1).await, 2);
+    assert_eq!(current_metadata(&state, 1).await, historical_metadata(&state, 1, 2).await);
+    let token = lease(&state, 1, 1, 2).await;
+
+    // A protected page cannot be restored by a standard user.
+    sqlx::query("UPDATE pages SET is_protected = 1 WHERE id = 1").execute(&state.database).await.unwrap();
+    assert_eq!(save(&state, 1, 1, 2, &token, "Modifica non autorizzata", Some(valid)).await.unwrap().status(), StatusCode::CONFLICT);
+    // Revoking permission does not allow another writer to bypass a live lock.
+    assert_eq!(restore(&state, 1, 1, 2, 1).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(restore(&state, 1, 2, 2, 1).await.unwrap().status(), StatusCode::CONFLICT);
+    {
+        let mut conn = state.database.acquire().await.unwrap();
+        assert!(edit_locks::release(&mut conn, 1, 1, &token).await.unwrap());
+    }
+    assert_eq!(restore(&state, 1, 2, 2, 1).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(current_number(&state, 1).await, 3);
+    assert_eq!(current_metadata(&state, 1).await, page_metadata::PageMetadata::default());
+    let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id = 1").fetch_one(&state.database).await.unwrap();
+    assert_eq!(markdown, "Testo invariato");
+}
+
+
+#[tokio::test]
+async fn forum_only_and_versions_only_are_independent() {
+    let state = fixture().await;
+    assert!(create(&state, "Prova", Some(metadata(
+        &[], "https://forum.ubuntu-it.org/viewtopic.php?t=641900",
+    ))).await.unwrap().status().is_success());
+    let first = historical_metadata(&state, 1, 1).await;
+    assert!(first.versions().is_empty());
+    assert_eq!(first.forum_topic_id(), Some(641900));
+
+    let token = lease(&state, 1, 1, 1).await;
+    assert!(save(&state, 1, 1, 1, &token, "Testo invariato", Some(metadata(
+        &["24.04"], "",
+    ))).await.unwrap().status().is_success());
+    let second = historical_metadata(&state, 1, 2).await;
+    assert_eq!(second.versions().len(), 1);
+    assert_eq!(second.forum_topic_id(), None);
+    assert_eq!(first, historical_metadata(&state, 1, 1).await);
+    assert_eq!(second, current_metadata(&state, 1).await);
+}
+
+#[test]
+fn supplied_metadata_requires_both_fields() {
+    assert!(serde_json::from_value::<page_metadata::MetadataInput>(
+        json!({"versions": ["24.04"]})
+    ).is_err());
+    assert!(serde_json::from_value::<page_metadata::MetadataInput>(
+        json!({"versions": [], "forum_url": "", "forum_topic_id": 1})
+    ).is_err());
+    assert!(serde_json::from_value::<page_metadata::MetadataInput>(
+        json!({"versions": [], "forum_url": ""})
+    ).is_ok());
+}
+
+
+#[tokio::test]
+async fn editor_shows_empty_or_preselected_metadata_without_acquiring_a_lock() {
+    let state = fixture().await;
+    let create_html = html(pages::show_create_form(State(state.clone()), headers(1)).await.unwrap()).await;
+    assert!(create_html.contains(r#"id="guide-metadata""#));
+    assert!(create_html.contains(r#"data-release-support="previous""#));
+    assert!(create_html.contains("metadata-forum-url"));
+    assert!(!create_html.lines().any(|line| line.contains(r#"name="ubuntu_versions""#) && line.contains(" checked")));
+    assert!(create(&state, "Prova", Some(metadata(
+        &["4.10", "24.04"], "https://forum.ubuntu-it.org/viewtopic.php?f=46&t=620826",
+    ))).await.unwrap().status().is_success());
+
+    let response = editing::show_edit_form(
+        State(state.clone()), Path("Prova".into()), headers(1),
+    ).await.unwrap();
+    assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap().to_str().unwrap(), "no-store");
+    let edit_html = html(response).await;
+    for version in ["4.10", "24.04"] {
+        let line = edit_html.lines().find(|line| line.contains(r#"name="ubuntu_versions""#)
+            && line.contains(format!(r#"value="{version}""#).as_str())).unwrap();
+        assert!(line.contains(" checked") && line.contains(" disabled"));
+    }
+    assert!(edit_html.lines().any(|line| line.contains(r#"name="ubuntu_versions""#) && line.contains(r#"value="4.10""#)
+        && line.contains(r#"data-release-support="previous""#)));
+    assert!(edit_html.contains("620826"));
+    assert!(edit_html.contains(r#"data-base-revision="1""#));
+    let locks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_edit_locks")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(locks, 0);
+}
+
+#[test]
+fn metadata_errors_are_readable_by_the_json_editor() {
+    let response = AppError::InvalidMetadata("Indirizzo non valido.".into()).into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/plain"));
+}
+
+/// The public view derives support on each read, without editing the snapshot.
+#[tokio::test]
+async fn published_metadata_bar_is_optional_and_reflects_current_support() {
+    let state = fixture().await;
+    // Make the supported/previous distinction independent of the test runner's
+    // date (within the project's expected catalog lifetime).
+    sqlx::query("UPDATE ubuntu_releases SET standard_support_ends_on = '2098-01-01', pro_support_ends_on = '2099-01-01' WHERE version = '24.04'")
+        .execute(&state.database).await.unwrap();
+
+    sqlx::query("UPDATE ubuntu_releases SET pro_support_ends_on = '2099-01-01' WHERE version = '20.04'")
+        .execute(&state.database).await.unwrap();
+    let topic = "https://forum.ubuntu-it.org/viewtopic.php?t=620826";
+    for (path, input) in [
+        ("Senza", None),
+        ("SoloForum", Some(metadata(&[], topic))),
+        ("Standard", Some(metadata(&["24.04"], ""))),
+        ("Mista", Some(metadata(&["4.10", "20.04", "24.04"], topic))),
+        ("Pro", Some(metadata(&["4.10", "20.04"], topic))),
+        ("Precedente", Some(metadata(&["4.10"], ""))),
+    ] {
+        assert!(create(&state, path, input).await.unwrap().status().is_success());
+    }
+
+    async fn published(state: &Arc<AppState>, path: &str) -> String {
+        html(pages::view_page(
+            State(state.clone()), Path(path.to_string()), HeaderMap::new(),
+        ).await.unwrap()).await
+    }
+
+    fn bar(body: &str) -> &str {
+        let start = body.find("<section class=\"guide-metadata-bar").unwrap();
+        let end = start + body[start..].find("</section>").unwrap();
+        &body[start..end]
+    }
+
+    let empty = published(&state, "Senza").await;
+    assert!(!empty.contains("guide-metadata-bar"));
+    assert!(empty.contains("Testo invariato"));
+
+    let forum = published(&state, "SoloForum").await;
+    let forum_bar = bar(&forum);
+    assert!(forum_bar.contains("Segnala qui.") && forum_bar.contains("620826"));
+    assert!(!forum_bar.contains("Guida testata con Ubuntu"));
+    assert!(!forum_bar.contains("guide-metadata-pro") && !forum_bar.contains("guide-metadata-obsolete"));
+
+    let standard = published(&state, "Standard").await;
+    let standard_bar = bar(&standard);
+    assert!(standard_bar.contains("Guida testata con Ubuntu:") && standard_bar.contains("24.04"));
+    assert!(!standard_bar.contains("guide-metadata-forum"));
+    assert!(!standard_bar.contains("guide-metadata-pro") && !standard_bar.contains("guide-metadata-obsolete"));
+
+    let mixed = published(&state, "Mista").await;
+    let mixed_bar = bar(&mixed);
+    assert!(mixed_bar.contains("24.04") && mixed_bar.contains("620826"));
+    assert!(!mixed_bar.contains("4.10") && !mixed_bar.contains("20.04"));
+    assert!(!mixed_bar.contains("guide-metadata-pro") && !mixed_bar.contains("guide-metadata-obsolete"));
+
+    let pro = published(&state, "Pro").await;
+    let pro_bar = bar(&pro);
+    assert!(pro_bar.contains("guide-metadata-pro"));
+    assert!(pro_bar.contains("Ubuntu Pro:") && pro_bar.contains("20.04"));
+    assert!(!pro_bar.contains("4.10"));
+    assert!(pro_bar.contains("Clicca qui!") && pro_bar.contains("/Partecipa"));
+    assert!(pro_bar.contains("620826"));
+    // The heading, breadcrumbs and actions precede the bar, which precedes main.
+    assert!(mixed.find("class=\"page-heading-main\"").unwrap() < mixed.find("class=\"breadcrumb\"").unwrap());
+    assert!(mixed.find("class=\"breadcrumb\"").unwrap() < mixed.find("class=\"page-actions-bar\"").unwrap());
+    assert!(mixed.find("class=\"page-actions-bar\"").unwrap() < mixed.find("class=\"guide-metadata-bar").unwrap());
+    assert!(mixed.find("class=\"guide-metadata-bar").unwrap() < mixed.find("<main").unwrap());
+
+    let previous = published(&state, "Precedente").await;
+    let previous_bar = bar(&previous);
+    assert!(previous_bar.contains("guide-metadata-obsolete"));
+    assert!(previous_bar.contains("versioni obsolete") && !previous_bar.contains("4.10"));
+    assert!(previous_bar.contains("Clicca qui!"));
+
+    // The source and the historical view must not pick up the current bar.
+    let source = html(pages::view_source(
+        State(state.clone()), Path("Mista".into()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(!source.contains("guide-metadata-bar"));
+    let history = html(pages::view_revision(
+        State(state.clone()), Path((1, "Mista".into())), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(!history.contains("guide-metadata-bar"));
+    assert!(history.contains("4.10") && history.contains("24.04") && history.contains("620826"));
+
+    // Simulate a support policy transition without writing to pages/revisions.
+    sqlx::query("UPDATE ubuntu_releases SET standard_support_ends_on = '2025-01-01' WHERE version = '24.04'")
+        .execute(&state.database).await.unwrap();
+    let expired = published(&state, "Standard").await;
+    assert!(bar(&expired).contains("guide-metadata-pro"));
+    assert!(bar(&expired).contains("24.04"));
+    sqlx::query("UPDATE ubuntu_releases SET pro_support_ends_on = '2025-01-02' WHERE version = '24.04'")
+        .execute(&state.database).await.unwrap();
+    let obsolete = published(&state, "Standard").await;
+    assert!(bar(&obsolete).contains("guide-metadata-obsolete"));
+    assert!(!bar(&obsolete).contains("24.04"));
+    let page_id: i64 = sqlx::query_scalar("SELECT id FROM pages WHERE path = 'Standard'")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(current_number(&state, page_id).await, 1);
+    assert_eq!(current_metadata(&state, page_id).await, historical_metadata(&state, page_id, 1).await);
+}
+
+
+#[tokio::test]
+async fn occupied_edit_lock_returns_an_explicit_utc_deadline() {
+    let state = fixture().await;
+    assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
+    let _token = lease(&state, 1, 1, 1).await;
+    let expires_at: String = sqlx::query_scalar(
+        "SELECT expires_at FROM page_edit_locks WHERE page_id = 1",
+    ).fetch_one(&state.database).await.unwrap();
+    let headers = headers(2);
+    let request = json!({
+        "page_id": 1, "base_revision": 1,
+        "csrf": auth::edit_form_token(&headers).unwrap()
+    });
+    let response = editing::acquire_lock(
+        State(state.clone()), headers, Json(serde_json::from_value(request).unwrap()),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), "application/json");
+    let data: Value = serde_json::from_slice(
+        &to_bytes(response.into_body(), 4096).await.unwrap(),
+    ).unwrap();
+    assert_eq!(data["code"], "lock_held");
+    assert_eq!(data["nickname"], "ciao");
+    assert_eq!(data["expires_at"], format!("{}Z", expires_at.replace(' ', "T")));
+    assert!(data.get("token").is_none());
+}

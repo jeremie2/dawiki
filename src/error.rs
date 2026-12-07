@@ -8,6 +8,7 @@ use tera::{Context, Tera};
 #[derive(Debug)]
 pub enum AppError {
     BadRequest(String),
+    InvalidMetadata(String),
     NotFound(String),
     Conflict(String),
     Internal(String),
@@ -16,7 +17,7 @@ pub enum AppError {
 impl AppError {
     fn status_code(&self) -> StatusCode {
         match self {
-            AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            AppError::BadRequest(_) | AppError::InvalidMetadata(_) => StatusCode::BAD_REQUEST,
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -25,7 +26,7 @@ impl AppError {
 
     fn title(&self) -> &'static str {
         match self {
-            AppError::BadRequest(_) => "Richiesta non valida",
+            AppError::BadRequest(_) | AppError::InvalidMetadata(_) => "Richiesta non valida",
             AppError::NotFound(_) => "Pagina non trovata",
             AppError::Conflict(_) => "Pagina già esistente",
             AppError::Internal(_) => "Errore interno",
@@ -35,6 +36,7 @@ impl AppError {
     fn message(&self) -> &str {
         match self {
             AppError::BadRequest(message)
+            | AppError::InvalidMetadata(message)
             | AppError::NotFound(message)
             | AppError::Conflict(message)
             | AppError::Internal(message) => message,
@@ -50,6 +52,11 @@ struct ErrorTemplateContext<'a> {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        // The JSON editor displays a plain-text validation error, without
+        // interpreting HTML or exposing database details.
+        if let AppError::InvalidMetadata(message) = &self {
+            return (StatusCode::BAD_REQUEST, message.clone()).into_response();
+        }
         let status = self.status_code();
         let title = self.title();
         let message = self.message();
