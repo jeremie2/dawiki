@@ -177,8 +177,11 @@ disponibile nella creazione e modifica:
 - Non si duplicano scadenze o regole di supporto in JavaScript. I gruppi sono
   calcolati al caricamento dell'editor; la normalizzazione resta sul server.
 
-I vecchi tag UBU/FORUM rimangono operativi e non vengono convertiti o rimossi
-automaticamente; saranno rimossi nello Step 5.
+Dallo Step 5 i tag UBU/FORUM non sono più interpretati dal parser Rust o
+dall’anteprima JavaScript e i pulsanti dedicati sono stati rimossi. Le pagine
+e le revisioni esistenti non sono convertite automaticamente: adeguare
+manualmente le pagine di prova. IND resta operativo in un paragrafo autonomo
+(vedi [parser Markdown](markdown.md)).
 
 ## Barra nella pagina pubblicata
 
@@ -189,8 +192,8 @@ con le sole versioni viene mostrata soltanto l'indicazione delle versioni.
 Si mostrano solo le versioni del gruppo migliore disponibile (standard, poi
 Pro/ESM), in ordine cronologico. Se tutte le serie sono obsolete si mostra
 solo l'avviso. La barra ordinaria è responsive e usa uno sfondo discreto
-diverso nei due temi; gli avvisi mantengono i colori fissi (arancione scuro
-per Pro e rosso scuro per obsolete).
+diverso nei due temi; anche gli avvisi Pro (arancione) e obsolete (rosso)
+usano la palette prevista per ciascun tema.
 Il link di invito porta all'editor per chi può modificare la pagina, altrimenti
 a /Partecipa. Non modifica l'HTML Markdown, la TOC o i permessi.
 

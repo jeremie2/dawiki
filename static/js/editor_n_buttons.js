@@ -230,14 +230,6 @@ document.getElementById('btn-table').addEventListener('click', () => {
   const template = '\n| Header 1 | Header 2 | Header 3 |\n| :---     | :---:    | ---:     |\n| Cella    | Cella    | Cella    |\n';
   easyInsert(template);
 });
-document.getElementById('btn-ubu-version').addEventListener('click', () => {
-  const template = '\n[UBU ]\n';
-  easyInsert(template);
-});
-document.getElementById('btn-link-forum').addEventListener('click', () => {
-  const template = '\n[FORUM https://forum.ubuntu-it.org/viewtopic.php?t=641900]\n';
-  easyInsert(template);
-});
 document.getElementById('btn-menu-1').addEventListener('click', () => {
   const template = '[IND]\n';
   easyInsert(template);

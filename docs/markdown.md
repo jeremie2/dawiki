@@ -1,6 +1,6 @@
 # Il parser Markdown lato server
 
-Documentazione di `src/markdown.rs` — prima implementazione, 27 novembre 2026.
+Documentazione di `src/markdown.rs` — aggiornata allo Step 5 dei metadati, 7 dicembre 2026.
 
 ## 1. Obiettivi e architettura
 
@@ -21,7 +21,7 @@ pub fn render_markdown(markdown: &str) -> Result<RenderedMarkdown, AppError>
 
 `&str` è un riferimento a testo: non occorre trasferire la proprietà della stringa al parser. Il risultato contiene due stringhe possedute, utilizzabili indipendentemente dal testo di partenza. `html` contiene anche l'eventuale indice mobile, mentre `toc_html` contiene il solo elenco per la colonna laterale.
 
-`Result` permette di propagare gli errori del sanificatore. La funzione pubblica delega a `render_at(markdown, current_month())`: separare la data corrente dalla logica di rendering consente di riprodurre i risultati nei test.
+`Result` permette di propagare gli errori del sanificatore. Il parser non dipende più dalla data corrente: versioni Ubuntu e forum sono metadati separati, gestiti da [page_metadata](metadati.md).
 
 ## 3. Dal Markdown agli eventi
 
@@ -39,115 +39,35 @@ End(Paragraph)
 
 Questa rappresentazione permette di distinguere un titolo da un testo normale o da un blocco di codice senza cercare sequenze di caratteri nell'HTML già prodotto.
 
-In `render_at()` vengono abilitate le estensioni per tabelle, testo barrato e task list. `into_offset_iter()` associa a ogni evento un intervallo di byte del Markdown originale. `collect()` conserva gli eventi in un vettore, così da poterli percorrere più volte. Gli intervalli permettono di recuperare il testo originale con `&markdown[range.clone()]`.
+In `render_markdown()` vengono abilitate le estensioni per tabelle, testo barrato e task list. `into_offset_iter()` associa a ogni evento un intervallo di byte del Markdown originale. `collect()` conserva gli eventi in un vettore, così da poterli percorrere più volte. Gli intervalli permettono di recuperare il testo originale con `&markdown[range.clone()]`.
 
-## 4. Riconoscimento dei tag: `wiki_tag()`
+## 4. Riconoscimento dell'indice: `index_level()`
 
-```rust
-enum WikiTag<'a> {
-    Index(u8),
-    Ubuntu(&'a str),
-    Forum(&'a str),
-}
-```
+I soli tag speciali rimasti sono `[IND]`, `[IND-2]` e `[IND-3]`.
+La funzione `index_level(source: &str) -> Option<u8>` analizza il testo originale
+di un paragrafo. Ogni riga deve essere un tag indice valido; se una riga
+contiene altro testo restituisce `None`. In un gruppo di tag consecutivi
+sceglie il livello più profondo, senza allocare un vettore.
 
-L'enumerazione descrive tre tipi di tag, ciascuno con il dato necessario. Il lifetime `'a` indica che i riferimenti testuali non possono sopravvivere alla stringa da cui provengono. Non occorre allocare una nuova stringa per ogni tag riconosciuto.
+Il riconoscimento avviene soltanto all'inizio di un paragrafo Markdown:
+i tag scritti in un blocco di codice, nel codice inline o insieme alla prosa
+non vengono sostituiti. L'anteprima JavaScript usa la stessa regola in
+`wikiParagraphIndexLevel()`.
 
-La funzione restituisce `Option<WikiTag<'_>>`: `Some` indica un tag riconosciuto, `None` un testo che deve essere trattato normalmente.
+### Rimozione dei tag UBU e FORUM
 
-- `trim()` elimina gli spazi esterni.
-- `match` riconosce esattamente `[IND]`, `[IND-2]` e `[IND-3]`, associandoli ai livelli 1, 2 e 3.
-- `strip_prefix` e `strip_suffix` verificano le parentesi quadre; `split_once` separa nome e argomento al primo carattere di spazio.
-- L'operatore `?` su `Option` termina la funzione con `None` se un passaggio non riesce.
-- L'argomento non può essere vuoto né contenere parentesi quadre o ritorni a capo. UBU e FORUM sono riconosciuti senza distinzione fra maiuscole e minuscole.
+Dallo Step 5 i vecchi tag non generano più riquadri speciali, né nel server
+né nell'anteprima. Sono normali contenuti Markdown (il browser può rendere
+un URL come collegamento secondo le regole di Marked). Le revisioni e le pagine
+esistenti non vengono riscritte automaticamente: per le pagine di prova,
+rimuovere manualmente i vecchi tag dal corpo e compilare i campi dei metadati.
 
-Esempio: `[UBU 24.04 26.04]` diventa `Some(WikiTag::Ubuntu("24.04 26.04"))`.
+Se un vecchio tag è adiacente a IND nello stesso paragrafo, anche IND rimane
+testo normale. Separare IND con una riga vuota oppure eliminare i tag dismessi
+per riattivare l'indice. I riquadri dei metadati e le scadenze delle release
+sono ora responsabilità esclusiva del modello dati e dei template.
 
-La funzione da sola non conosce il contesto Markdown: è `render_at()` a chiamare `wiki_tags()` soltanto all'inizio di un paragrafo. Un tag in un blocco di codice o in una frase non viene quindi sostituito.
-
-### Tag consecutivi: `wiki_tags()`
-
-CommonMark raggruppa righe consecutive in un unico paragrafo. Per esempio:
-
-```text
-[IND]
-[FORUM https://forum.ubuntu-it.org/]
-[UBU 26.04]
-```
-
-Non sono tre eventi di inizio paragrafo. Il parser usa l'intervallo di byte originale per recuperare le tre righe, prima che i ritorni a capo diventino spazi nella vista HTML.
-
-```rust
-fn wiki_tags(source: &str) -> Option<Vec<WikiTag<'_>>> {
-    source.trim().lines().map(wiki_tag).collect()
-}
-```
-
-`lines()` separa le righe; `map(wiki_tag)` produce un `Option` per ciascuna. `collect()` raccoglie i valori in un vettore solo se sono tutti `Some`:
-
-```text
-Some(Index(1)), Some(Forum(url)), Some(Ubuntu(versioni))
-    -> Some([Index(1), Forum(url), Ubuntu(versioni)])
-Some(Index(1)), None
-    -> None
-```
-
-Una riga di prosa nello stesso paragrafo impedisce quindi la sostituzione dell'intero gruppo. L'ordine consigliato è IND, FORUM, UBU, ma non è imposto dal parser.
-
-## 5. La data: `Month` e `current_month()`
-
-`Month` contiene anno e mese come `u32`. `Clone` e `Copy` consentono di passare questo piccolo valore senza trasferimenti di proprietà problematici.
-
-`SystemTime::now()` fornisce l'istante corrente. Si calcolano i giorni trascorsi dall'epoca Unix dividendo i secondi per 86400. Partendo dal 1970, il ciclo sottrae la durata dei mesi, tenendo conto degli anni bisestili, fino a individuare il mese corrente UTC. `unwrap_or_default()` usa una durata nulla in caso di errore (per esempio un orologio precedente all'epoca Unix).
-
-Questa soluzione evita una dipendenza da una libreria di calendario. È sufficiente per la granularità mensile richiesta, ma non rappresenta una data locale né gestisce scadenze giornaliere.
-
-## 6. Il riquadro Ubuntu: `ubuntu_box()`
-
-La funzione riceve l'argomento del tag e la data di riferimento. Divide le versioni con `split_whitespace()`, le ordina con `sort_unstable()` e rimuove i duplicati con `dedup()`.
-
-Per ciascuna versione, `split_once('.')` separa anno e mese; `parse::<u32>().ok()?` converte le parti numeriche, trasformando un errore in `None`. La ricostruzione con `format!` verifica il formato a due cifre. La regola ammette giugno e ottobre 2006 e aprile/ottobre dal 2007 al 2099. Per anni successivi al 2026 esclude date future rispetto a `now`.
-
-Il costrutto `let Some((year, month)) = parsed else { ... };` consente di proseguire con i valori estratti oppure restituire immediatamente un riquadro di errore.
-
-L'età è calcolata in mesi:
-
-```text
-(novembre 2026) - (aprile 2024)
-= (2026 × 12 + 11) - (2024 × 12 + 4)
-= 31 mesi
-```
-
-La regola considera LTS le versioni di aprile degli anni pari; usa 60 mesi di supporto standard per LTS, 9 per le altre e 120 per Ubuntu Pro LTS. Le soglie sono inclusive.
-
-Con data di riferimento novembre 2026:
-
-| Tag | Classe risultante |
-|---|---|
-| `[UBU 24.04]` | `alert-active` |
-| `[UBU 20.04]` | `alert-pro` |
-| `[UBU 14.04]` | `alert-obsolete` |
-| `[UBU 99.99]` | `alert-error` |
-
-Se almeno una versione è attiva, il riquadro mostra soltanto le attive; altrimenti mostra le versioni Pro, se presenti, oppure l'avviso di obsolescenza. Una versione non valida interrompe l'intera elaborazione. Le classi CSS determinano l'aspetto, non il parser.
-
-**Limiti:** è una regola euristica, non un catalogo ufficiale delle release. Ad esempio non riconosce 04.10 e 05.04, considera 06.06 non LTS e ammette date future entro il 2026. Le scadenze reali possono differire dalle soglie mensili. La somma `2000 + y` andrebbe inoltre protetta da overflow per input numerici estremi. Sono punti da rivedere prima della pubblicazione.
-
-## 7. Il riquadro Forum: `forum_box()`
-
-Se l'argomento inizia con `www.`, viene aggiunto `https://`. Sono ammessi soltanto prefissi `http://` e `https://`; vengono rifiutati spazi, caratteri di controllo, virgolette e parentesi angolari. La parte dopo `://` non può essere vuota o iniziare con `/`.
-
-```text
-[FORUM https://forum.ubuntu-it.org/]
-→ <div class="link-forum-box">Problemi nella pagina? Segnala
-  <a href="https://forum.ubuntu-it.org/">qui</a>.</div>
-```
-
-Un valore non valido produce `alert-error`. L'indirizzo viene passato a `escape()` prima di inserirlo nell'attributo HTML.
-
-**Limite:** non è un vero parser URL e non verifica il dominio del forum. Anche un altro dominio HTTP(S) può superare il controllo. Il messaggio di errore parla del forum, ma il controllo effettivo è più generico.
-
-## 8. L'indice: `Heading` e `toc()`
+## 5. L'indice: `Heading` e `toc()`
 
 `Heading` conserva livello numerico e testo dell'intestazione. `toc()` riceve una slice (`&[Heading]`), cioè una vista sul vettore, senza acquisirne la proprietà.
 
@@ -168,7 +88,7 @@ Il vettore `levels` funziona come una pila: il suo ultimo elemento è il livello
 
 Gli identificatori sono posizionali, non derivati dal testo: inserire un titolo prima di un altro può cambiare il suo anchor. La compatibilità con i collegamenti esistenti e i casi di livelli irregolari meritano test ulteriori.
 
-## 9. Il coordinatore: `render_at()`
+## 6. Il coordinatore: `render_markdown()`
 
 ### Passaggio A — Stabilire la profondità
 
@@ -182,9 +102,9 @@ L'indice deve essere disponibile prima di renderizzare il tag, che può trovarsi
 
 ### Passaggio C — Trasformare gli eventi
 
-Il ciclo `while` usa un indice `i` per poter saltare interi paragrafi. Quando incontra un tag valido, costruisce il riquadro HTML corrispondente e lo inserisce come `Event::Html`. Poi avanza fino alla fine del paragrafo, evitando che il testo originale venga renderizzato una seconda volta. `continue` riprende il ciclo dall'evento successivo.
+Il ciclo `while` usa un indice `i` per poter saltare interi paragrafi. Quando incontra il tag indice valido, costruisce il riquadro HTML dell’indice e lo inserisce come `Event::Html`. Poi avanza fino alla fine del paragrafo, evitando che il testo originale venga renderizzato una seconda volta. `continue` riprende il ciclo dall'evento successivo.
 
-I tre flag `inserted_index`, `inserted_ubuntu` e `inserted_forum` limitano le sostituzioni a una per tipo. Se il gruppo produce almeno un riquadro, l’intero paragrafo viene consumato; altrimenti rimane nel flusso Markdown. L'indice viene inserito solo per il tag di profondità massima e se non è vuoto, dentro `details.toc-container.mobile-only-toc`.
+Il flag `inserted_index` limita la sostituzione a un solo indice. Se il paragrafo produce un indice, viene consumato; altrimenti rimane nel flusso Markdown. L'indice viene inserito solo per il tag di profondità massima e se non è vuoto, dentro `details.toc-container.mobile-only-toc`.
 
 Per ogni intestazione inclusa nell'indice si ricostruisce l'evento `Start(Tag::Heading)` conservando livello, classi e attributi, ma assegnando `heading-paragraph-N` come ID. Il contatore viene azzerato prima di questo passaggio, così coincide con quello dell'indice. Gli altri eventi vengono copiati con `clone()`.
 
@@ -194,7 +114,7 @@ Per ogni intestazione inclusa nell'indice si ricostruisce l'evento `Start(Tag::H
 
 Infine `sanitize_page_html()` viene chiamata sia sul corpo sia sull'indice laterale. L'operatore `?` propaga un eventuale `AppError`. Solo se entrambe le operazioni riescono viene restituito `Ok(RenderedMarkdown { ... })`.
 
-## 10. Escaping e sanificazione non sono la stessa cosa
+## 7. Escaping e sanificazione non sono la stessa cosa
 
 `escape()` sostituisce `&`, `<`, `>`, virgolette doppie e apostrofi con entità HTML. L'ampersand viene sostituito per primo, evitando di alterare le entità create nei passaggi successivi.
 
@@ -202,34 +122,36 @@ Esempio: `A & B < C` diventa `A &amp; B &lt; C`.
 
 L'escaping impedisce che dati inseriti nei frammenti HTML diventino markup. La sanificazione finale, delegata al modulo esistente `html_sanitizer.rs`, applica invece la politica di sicurezza all'HTML completo, compreso l'eventuale HTML grezzo del Markdown. Una misura non sostituisce l'altra.
 
-## 11. I test
+## 8. I test
 
-Il modulo `tests` è compilato solo con `#[cfg(test)]`. La funzione ausiliaria `render()` usa novembre 2026 e `unwrap()` per rendere un errore di rendering un fallimento del test.
+Il modulo `tests` è compilato solo con `#[cfg(test)]`. La funzione ausiliaria `render()` usa `unwrap()` per rendere un errore di rendering un fallimento del test, senza dipendere dalla data.
 
 | Test | Verifica effettiva |
 |---|---|
 | `standard_markdown` | Presenza di `strong` per il grassetto |
 | `index_and_heading_ids` | ID, details, inclusione H2 ed esclusione H3 |
-| `code_is_not_a_tag` | Nessun indice o riquadro generato dal codice |
-| `ubuntu_statuses` | Le quattro classi di stato con data fissa |
-| `forum_link` | Presenza del riquadro per un URL valido |
-| `consecutive_wiki_tags` | Tre tag nello stesso paragrafo |
+| `code_is_not_a_tag` | Nessun indice generato dal codice |
+| `retired_tags_are_plain_markdown` | Vecchi tag non trasformati; IND separato funzionante |
+| `consecutive_index_tags_select_deepest` | Un indice con la profondità maggiore |
+| `index_in_mixed_paragraph_remains_text` | IND non interpreta paragrafi misti |
+| `index_levels_and_no_headings` | Le tre profondità e il caso senza titoli |
 | `unsafe_html` | Assenza del tag script nell'output |
 | `escaped_heading` | Assenza del tag script nell'indice |
 
 ```bash
 cargo test markdown::tests
 cargo test
+node tests/wiki_index_ui.cjs
 ```
 
-I test sono stati superati nel collaudo locale dell'autore del progetto. Sono verifiche mirate su frammenti dell'output, non una prova esaustiva di sicurezza, validità HTML o equivalenza con JavaScript.
+I test Rust e JavaScript sono verifiche mirate su frammenti dell'output, non una prova esaustiva di sicurezza, validità HTML o equivalenza con JavaScript.
 
-## 12. Da approfondire e prossimi passi
+## 9. Da approfondire e prossimi passi
 
 - Confrontare anteprima JavaScript e rendering Rust su un insieme comune di documenti, inclusi tag ripetuti, link, titoli formattati, livelli saltati e paragrafi annidati.
-- Rivedere validazione e calendario delle versioni Ubuntu, URL del forum e stabilità degli anchor.
+- Rivedere la stabilità degli anchor; validazione di release e forum è nel modulo dei metadati.
 - Verificare che la sanificazione preservi tutti gli elementi e attributi necessari, inclusi quelli delle estensioni Markdown.
 - Il collegamento alle route e la rimozione delle colonne sono completati: vedere [Flusso delle pagine](pagine.md).
-- Misurare parsing e sanificazione prima di introdurre una cache. Se si memorizzerà HTML, considerare anche l'invalidazione al cambio del parser e al cambio dello stato di supporto Ubuntu, che può avvenire senza modifiche alla pagina.
+- Misurare parsing e sanificazione prima di introdurre una cache. Se si memorizzerà HTML, considerare anche l'invalidazione al cambio del parser. La barra dei metadati resta dinamica e separata dall’HTML in cache.
 
 La separazione tra rendering, persistenza e interfaccia consente di affrontare questi interventi senza riscrivere il parser da zero.

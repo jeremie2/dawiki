@@ -2,54 +2,16 @@
 // ::::::::::::::::::::::: CUSTOM TAGS ::
 // ::::::::::::::::::::::::::::::::::::::
 
-// :::::::::::::: Constant templates
-
-const CONTRIB_LINK = ' <a href="#contribuisci" class="btn-contrib">Clicca qui!</a>';
-
-const ALERT_TEMPLATES = {
-    error: (version) => `
-        <div class="ubuntu-alert alert-error">
-            🛑 <strong>Errore nel tag UBU:</strong> la versione di Ubuntu "<strong>${version}</strong>" non esiste. Per favore, verificare i dati inseriti.
-        </div>`,
-    
-    active: (versionsList) => `
-        <div class="ubuntu-alert alert-active">
-            Guida testata con Ubuntu: <strong>${versionsList}</strong>
-        </div>`,
-    
-    pro: (versionsString) => `
-        <div class="ubuntu-alert alert-pro">
-            ⚠️ <strong>Guida non verificata da molto tempo.</strong> Può contenere informazioni utili per versioni Ubuntu Pro: ${versionsString}. Vuoi contribuire ad aggiornarla?${CONTRIB_LINK}
-        </div>`,
-    
-    obsolete: () => `
-        <div class="ubuntu-alert alert-obsolete">
-            🛑 <strong>Guida verificata con versioni obsolete di Ubuntu</strong>, potrebbe non essere più valida. Vuoi contribuire ad aggiornarla?${CONTRIB_LINK}
-        </div>`,
-
-    forumLink: (url) => `
-        <div class="link-forum-box">
-            Problemi nella pagina? Segnala <a href="${url}">qui</a>.
-        </div>`,
-        
-    forumError: () => `
-        <div class="ubuntu-alert alert-error">
-            🛑 <strong>Errore nel tag FORUM:</strong> L'URL inserito non sembra essere un link valido al forum di Ubuntu.
-        </div>`      
-};
-
-// Recognize wiki tags only in Markdown paragraphs made entirely of tag lines.
-function wikiParagraphTags(token) {
+// Recognize only standalone index tags, in a paragraph made entirely of them.
+function wikiParagraphIndexLevel(token) {
     if (token.type !== 'paragraph') return null;
-    const tags = token.raw.trim().split(/\r?\n/).map(line => {
-        const text = line.trim();
-        const index = /^\[IND(?:-([23]))?\]$/.exec(text);
-        if (index) return { kind: 'index', level: Number(index[1] || 1) };
-        const match = /^\[(UBU|FORUM)\s+([^\[\]\r\n]+)\]$/i.exec(text);
-        if (!match || !match[2].trim()) return null;
-        return { kind: match[1].toLowerCase(), value: match[2].trim() };
-    });
-    return tags.every(Boolean) ? tags : null;
+    let maxLevel = 0;
+    for (const line of token.raw.trim().split(/\r?\n/)) {
+        const index = /^\[IND(?:-([23]))?\]$/.exec(line.trim());
+        if (!index) return null;
+        maxLevel = Math.max(maxLevel, Number(index[1] || 1));
+    }
+    return maxLevel || null;
 }
 
 function escapeWikiHtml(value) {
@@ -64,31 +26,15 @@ function renderWikiPreview(markdown) {
     const headingLevels = [];
     marked.walkTokens(tokens, token => {
         if (token.type === 'heading') headingLevels.push(token.depth);
-        for (const tag of wikiParagraphTags(token) || []) {
-            if (tag.kind === 'index') maxLevel = Math.max(maxLevel, tag.level);
-        }
+        maxLevel = Math.max(maxLevel, wikiParagraphIndexLevel(token) || 0);
     });
-    const inserted = new Set();
+    let inserted = false;
     marked.walkTokens(tokens, token => {
-        const tags = wikiParagraphTags(token);
-        if (!tags) return;
-        const blocks = [];
-        for (const tag of tags) {
-            if (inserted.has(tag.kind)) continue;
-            if (tag.kind === 'index') {
-                if (tag.level !== maxLevel || !headingLevels.some(level => level <= maxLevel)) continue;
-                blocks.push(`<div data-wiki-index="${maxLevel}"></div>`);
-            } else if (tag.kind === 'ubu') {
-                blocks.push(renderUbuntuBox(tag.value));
-            } else {
-                blocks.push(renderForumBox(tag.value));
-            }
-            inserted.add(tag.kind);
-        }
-        if (blocks.length) {
-            // Replace the paragraph token, not arbitrary text in rendered HTML.
-            Object.assign(token, { type: 'html', text: blocks.join('\n'), tokens: [] });
-        }
+        if (inserted || wikiParagraphIndexLevel(token) !== maxLevel
+            || !headingLevels.some(level => level <= maxLevel)) return;
+        // Replace the paragraph token, not arbitrary text in rendered HTML.
+        Object.assign(token, { type: 'html', text: `<div data-wiki-index="${maxLevel}"></div>`, tokens: [] });
+        inserted = true;
     });
     return marked.parser(tokens);
 }
@@ -204,177 +150,4 @@ function generateTableOfContents(previewArea) {
   }
 
   return tocOl;
-}
-
-// ::::::::::::::::::::::::::::::::::::::
-// :::::::::::::::::::::: UBU VERSIONS ::
-// ::::::::::::::::::::::::::::::::::::::
-
-// :::::::::::::: helper functions
-
-// Update set list of Ubuntu versions.
-function generaSetVersioniUbuntu() {
-    const releases = [
-        '6.06',  '6.10',   '7.04',  '7.10',  '8.04',  '8.10',
-        '9.04',  '9.10',  '12.04', '12.10', '13.04', '13.10',
-        '14.04', '14.10', '15.04', '15.10', '10.04', '10.10',
-        '11.04', '11.10', '16.04', '16.10', '17.04', '17.10',
-        '18.04', '18.10', '19.04', '19.10', '20.04', '20.10',
-        '21.04', '21.10', '22.04', '22.10', '23.04', '23.10',
-        '24.04', '24.10', '25.04', '25.10', '26.04', '26.10'
-    ];
-
-    const currentYear = new Date().getFullYear();
-    const lastTwoCorrectDigits = currentYear % 100;  // E.g.: 2026 -> 26
-    // From last year element in `releases` it gets the year:
-    // '25.10' -> 25 as int
-    const lastElementYear = parseInt(releases.at(-1).split('.')[0], 10);
-for ( let year = lastElementYear + 1; year <= lastTwoCorrectDigits; year++) {
-
-        // `.04` always released in the first half of the year.
-        if (year < lastTwoCorrectDigits || (year === lastTwoCorrectDigits && new Date().getMonth() >= 3)) {
-            releases.push(`${year}.04`);
-        }
-
-        // `.10` it is added only if the year has passed or if
-        // we are already in October or later (month >= 9 in JS)
-        if (year < lastTwoCorrectDigits || (year === lastTwoCorrectDigits && new Date().getMonth() >= 9)) {
-            releases.push(`${year}.10`);
-        }
-    }
-
-    return new Set(releases);
-}
-
-function validateVersions(versionsArray, validVersionsSet) {
-    let invalidVersion = null;
-
-    for (const ver of versionsArray) {
-        if (!ver) continue;
-        // Se la versione non esiste nel Set ufficiale, cattura l'errore
-        if (!validVersionsSet.has(ver)) {
-            invalidVersion = ver;
-            break;
-        }
-    }
-
-    return {
-        isValid: invalidVersion === null,
-        invalidVersion: invalidVersion
-    };
-}
-
-// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-
-function getHighestSupportStatus(versionsArray) {
-    // 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1; // January is 0 -> +1
-    const currentTotalMonths = (currentYear * 12) + currentMonth;
-
-    // For LTS versions:
-    // maxStatus = 2 -> standard 5 years support range.
-    // maxStatus = 1 -> pro 10 years support range.
-    // maxStatus = 0 -> obsolete. (Legacy Support is out of our goals)
-    let maxStatus = 0;
-    // Map with state of every specific version.
-
-    // We take note of every status for ALERT_TEMPLATES:
-    // .active() shows only standard support version
-    // .pro() shows only pro support version
-    const detailedStatuses = {};
-
-    versionsArray.forEach(ver => {
-        if (!ver) return;
-        const parts = ver.split('.');
-        if (parts.length !== 2) return;
-
-        // Before reaching the year 2100 remember to modify this part! ;)
-        const releaseYear = parseInt("20" + parts[0], 10);
-        const releaseMonth = parseInt(parts[1], 10);
-
-        // LTS versions on April in even-numbered years.
-        const isLTS = (releaseMonth === 4 && releaseYear % 2 === 0);
-        // LTS standard support: 5 years -> 60 months.
-        // LTS Pro support: 10 years -> 120 months.
-        // If NOT LTS it gets support for 9 months.
-        const standardSupportDuration = isLTS ? (5 * 12) : 9;
-        const proSupportDuration = isLTS ? (10 * 12) : 9;
-
-        // Sort of age-score in months for a release.
-        // E.g. 24.04  -> (2024 * 12) + 4 = 24.292 months
-        const releaseTotalMonths = (releaseYear * 12) + releaseMonth;
-        // 24.04 end of standars support after 24.292 + 60 = 24.352 months
-        const endStandardMonths = releaseTotalMonths + standardSupportDuration;
-        // 24.04 end of pro support after 24.292 + 120 = 24.412 months
-        const endProMonths = releaseTotalMonths + proSupportDuration;
-        
-        let currentVerStatus = 0;
-
-        // If months <= endStandardMonths → maxStatus = 2 (Active Standard Support).
-        // If endStandardMonths <= months <=  endProMonths → maxStatus = 1 (Pro Support).
-        // Else maxStatus = 0 (Obsolete).
-        if (currentTotalMonths <= endStandardMonths) {currentVerStatus = 2;
-            if (maxStatus < 2) maxStatus = 2;
-        } else if (isLTS && currentTotalMonths <= endProMonths) {
-            currentVerStatus = 1;
-            if (maxStatus < 1) maxStatus = 1;
-        }
-
-        detailedStatuses[ver] = currentVerStatus;
-    });
-
-    return { maxStatus, detailedStatuses };
-}
-
-// :::::::::::::: main function
-
-function renderUbuntuBox(versionsString) {
-  // Separating each version and generating an array.
-  const rawVersions = versionsString.trim().split(/\s+/);
-  // No duplicates creating a set.
-  const versions = [...new Set(rawVersions)];
-
-  const validUbuntuVersions = generaSetVersioniUbuntu();
-  const validation = validateVersions(versions, validUbuntuVersions);
-  
-  let alertBoxHtml = '';
-
-  if (!validation.isValid) {
-      // If not valid -> error template.
-      alertBoxHtml = ALERT_TEMPLATES.error(escapeWikiHtml(validation.invalidVersion));
-  } else {
-      // Which kind of support (standard/pro).
-      const { maxStatus, detailedStatuses } = getHighestSupportStatus(versions);
-      
-      // Which kind of template based on kind of support.
-      if (maxStatus === 2) {
-          // Only active version will be shown.
-          const activeVersions = versions
-            .filter(ver => detailedStatuses[ver] === 2)
-            .sort();
-          alertBoxHtml = ALERT_TEMPLATES.active(activeVersions.join(' '));
-      } else if (maxStatus === 1) {
-          // Only pro version will be shown.
-          const proVersions = versions
-             .filter(ver => detailedStatuses[ver] === 1)
-             .sort();
-          alertBoxHtml = ALERT_TEMPLATES.pro(proVersions.join(', '));
-      } else {
-          alertBoxHtml = ALERT_TEMPLATES.obsolete();
-      }
-  }
-
-  return alertBoxHtml;
-}
-
-// ::::::::::::::::::::::::::::::::::::::
-// ::::::::::::::::::::: LINK TO FORUM ::
-// ::::::::::::::::::::::::::::::::::::::
-
-function renderForumBox(value) {
-  const url = value.startsWith('www.') ? `https://${value}` : value;
-  const valid = /^https?:\/\/[^/\s]/.test(url) && !/[\s\x00-\x1f\x7f"'<>]/.test(url);
-  return valid ? ALERT_TEMPLATES.forumLink(escapeWikiHtml(url)) : ALERT_TEMPLATES.forumError();
 }

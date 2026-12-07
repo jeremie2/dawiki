@@ -34,9 +34,7 @@
 /* Shared dark palette for informational panels in both color schemes. */
 .toc-container,
 .toc-sidebar,
-#sidebar-toc,
-.alert-active,
-.link-forum-box {
+#sidebar-toc {
     background-color: var(--panel-background);
     color: var(--panel-text);
     font-size: 16px;
@@ -52,9 +50,7 @@
 .toc-sidebar a,
 #sidebar-toc a,
 .wiki-content .toc-container a,
-#preview .toc-container a,
-.wiki-content .link-forum-box a,
-#preview .link-forum-box a {
+#preview .toc-container a {
     color: #fff;
     text-decoration-color: var(--panel-accent);
     text-decoration-thickness: 1px;
@@ -151,56 +147,7 @@
     }
 }
 
-/* ################################### */
-/* ########## UBUNTU VERSION ######### */
-/* ################################### */
-
-.ubuntu-alert {
-    color: var(--panel-text);
-    padding: 12px 16px;
-    font-size: 0.95em;
-    line-height: 1.5;
-}
-
-.alert-active,
-.link-forum-box {
-    max-width: 400px;
-    padding: 4px;
-    text-align: center;
-}
-
-.ubuntu-alert {
-    border-radius: 0 0 4px 4px;
-}
-
-.link-forum-box {
-    border-radius: 4px 4px 0 0;
-}
-
-.alert-pro {
-    background-color: #954718;
-}
-
-.alert-obsolete,
-.alert-error {
-    background-color: #561a1a;
-}
-
-.alert-error,
-.alert-pro,
-.alert-obsolete {
-    margin-top: 10px;
-    margin-bottom: 10px;
-    border-radius: 5px;
-    box-shadow: 0 1px 8px #1f1f1f;
-}
-
 @media (min-width: 1024px) {
-    .wiki-content .ubuntu-alert,
-    .wiki-content .link-forum-box {
-        margin-left: auto;
-    }
-
     /* Keep the TOC inside the preview in split view. */
     .editor-container.split-view #preview .desktop-only-toc,
     .editor-container.split-view #preview .toc-sidebar {
@@ -209,36 +156,5 @@
 
     .editor-container.split-view #preview .mobile-only-toc {
         display: block !important;
-    }
-
-    /* Keep panels left-aligned in split view. */
-    .editor-container.split-view #preview .ubuntu-alert,
-    .editor-container.split-view #preview .link-forum-box {
-        margin-left: 0 !important;
-    }
-
-    /* Right-align panels in preview-only mode. */
-    .editor-container.only-preview #preview .ubuntu-alert,
-    .editor-container.only-preview #preview .link-forum-box {
-        margin-left: auto;
-    }
-}
-
-/* ################################### */
-/* ############ LIGHT MODE ########### */
-/* ################################### */
-
-@media screen and (prefers-color-scheme: light) {
-    .alert-pro {
-        color: #fff;
-        background-color: #e97631;
-        box-shadow: 0 1px 8px #cdcdcd;
-    }
-
-    .alert-obsolete,
-
-    .alert-obsolete a,
-    .alert-pro a {
-        color: #fff;
     }
 }
