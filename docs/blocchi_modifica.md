@@ -167,6 +167,13 @@ Il file `static/js/edit_lock.js` coordina il ciclo di vita del blocco.
 
 - Il server comunica la durata del blocco (300 secondi), oltre alla
   scadenza UTC memorizzata in SQLite.
+  Se la pagina è già occupata, il POST di acquisizione restituisce HTTP 409
+  con JSON (`code: "lock_held"`, `nickname`, `expires_at` ISO 8601 con
+  suffisso Z, `message` testuale di fallback). Il browser usa
+  `Intl.DateTimeFormat` per mostrare la scadenza nel fuso orario del dispositivo,
+  includendo l'ora legale quando applicabile. Gli altri conflitti restano
+  messaggi testuali. La conversione è esclusivamente di presentazione:
+  countdown, rinnovo, confronto e scadenza del lock continuano come prima.
 - Il client calcola un conto alla rovescia prudenziale a partire
   dall'inizio della richiesta, non dalla ricezione della risposta.
   Sottrae anche un secondo, per la precisione dei timestamp SQLite.

@@ -437,3 +437,31 @@ async fn published_metadata_bar_is_optional_and_reflects_current_support() {
     assert_eq!(current_number(&state, page_id).await, 1);
     assert_eq!(current_metadata(&state, page_id).await, historical_metadata(&state, page_id, 1).await);
 }
+
+
+#[tokio::test]
+async fn occupied_edit_lock_returns_an_explicit_utc_deadline() {
+    let state = fixture().await;
+    assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
+    let _token = lease(&state, 1, 1, 1).await;
+    let expires_at: String = sqlx::query_scalar(
+        "SELECT expires_at FROM page_edit_locks WHERE page_id = 1",
+    ).fetch_one(&state.database).await.unwrap();
+    let headers = headers(2);
+    let request = json!({
+        "page_id": 1, "base_revision": 1,
+        "csrf": auth::edit_form_token(&headers).unwrap()
+    });
+    let response = editing::acquire_lock(
+        State(state.clone()), headers, Json(serde_json::from_value(request).unwrap()),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), "application/json");
+    let data: Value = serde_json::from_slice(
+        &to_bytes(response.into_body(), 4096).await.unwrap(),
+    ).unwrap();
+    assert_eq!(data["code"], "lock_held");
+    assert_eq!(data["nickname"], "ciao");
+    assert_eq!(data["expires_at"], format!("{}Z", expires_at.replace(' ', "T")));
+    assert!(data.get("token").is_none());
+}

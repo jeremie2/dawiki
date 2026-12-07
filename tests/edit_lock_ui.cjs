@@ -30,7 +30,7 @@ function harness(mode = "edit") {
     form.querySelectorAll=()=>btns;
     form.dataset={mode,pageId:"1",baseRevision:"7",csrf:"csrf"};
     const document={getElementById: id=>elements.get(id), visibilityState:"visible",addEventListener(){}};
-    const ctx=vm.createContext({document,window:{addEventListener(){}},Date:{now:()=>now},performance:{now:()=>now},
+    const ctx=vm.createContext({document,window:{addEventListener(){}},Date:class extends Date { static now() { return now; } },performance:{now:()=>now},
         AbortController,fetch:(url,opt)=>new Promise(resolve=>requests.push({url,payload:JSON.parse(opt.body),resolve})),
         setInterval:(fn,ms)=>{intervals.push({fn,ms}); return intervals.length},clearInterval(id){intervals[id-1].fn=()=>{}},
         setTimeout:()=>1,clearTimeout(){},alert:()=>{}});
@@ -101,6 +101,34 @@ function harness(mode = "edit") {
     const releasing=h.lease.release();assert.equal(h.requests[5].payload.token,"second");await h.reply(5,204,null);await releasing;
     assert.equal(h.get("btn-save").disabled,true);
     assert.equal(h.standard.disabled,true);
+    // Conflict contains an explicit UTC date; only the displayed message is local.
+    const other = harness();
+    const held = {
+        code: "lock_held", nickname: "ciao", expires_at: "2026-12-07T09:14:08Z",
+        message: "Pagina in modifica da ciao. Scadenza del blocco: 2026-12-07 09:14:08 UTC. Riprova più tardi."
+    };
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const expected = {
+        "Europe/Rome": ["07/12/2026, 10:14:08", "07/07/2026, 11:14:08"],
+        "America/New_York": ["07/12/2026, 04:14:08", "07/07/2026, 05:14:08"],
+        "UTC": ["07/12/2026, 09:14:08", "07/07/2026, 09:14:08"]
+    }[zone];
+    await other.reply(0, 409, held);
+    assert.match(other.get("edit-lock-status").textContent, /Pagina in modifica da ciao/);
+    assert.match(other.get("edit-lock-status").textContent, /ora locale/);
+    if (expected) assert.ok(other.get("edit-lock-status").textContent.includes(expected[0]));
+    assert.equal(other.get("btn-save").disabled, true);
+    assert.equal(other.lease.credentials().token, null);
+    other.get("btn-edit-lock-retry").handlers.click();
+    await other.reply(1, 409, {...held, expires_at: "2026-07-07T09:14:08Z"});
+    if (expected) assert.ok(other.get("edit-lock-status").textContent.includes(expected[1]));
+    other.get("btn-edit-lock-retry").handlers.click();
+    await other.reply(2, 409, {...held, expires_at: "invalid"});
+    assert.equal(other.get("edit-lock-status").textContent, held.message);
+    other.get("btn-edit-lock-retry").handlers.click();
+    await other.reply(3, 409, "Revisione cambiata.");
+    assert.equal(other.get("edit-lock-status").textContent, "Revisione cambiata.");
+
     const c=harness("create");assert.equal(c.lease,null);assert.equal(c.requests.length,0);assert.equal(c.standard.disabled,false);
     console.log("PASS: acquisition, idle, activity renewal, hidden tab, warning, expiry, draft and metadata preservation, failed and successful reacquisition, save exclusion, network error, release, create mode");
 })().catch(e=>{console.error(e);process.exitCode=1});

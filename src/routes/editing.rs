@@ -78,6 +78,14 @@ struct LockResponse {
     duration_seconds: u64,
 }
 
+#[derive(Serialize)]
+struct LockConflictResponse {
+    code: &'static str,
+    nickname: String,
+    expires_at: String,
+    message: String,
+}
+
 /// Reserves the exact revision loaded by the browser.
 pub async fn acquire_lock(
     State(state): State<Arc<AppState>>,
@@ -99,11 +107,21 @@ pub async fn acquire_lock(
             duration_seconds: edit_locks::LOCK_DURATION_SECONDS,
         }).into_response()),
         None => {
-            let message = match edit_locks::active_lock(&mut connection, request.page_id).await? {
-                Some(lock) => format!("Pagina in modifica da {}. Scadenza del blocco: {} UTC. Riprova più tardi.", lock.nickname, lock.expires_at),
-                None => "Impossibile acquisire il blocco: la pagina, la revisione o i permessi sono cambiati. Riapri l’editor.".into(),
-            };
-            Ok((StatusCode::CONFLICT, message).into_response())
+            match edit_locks::active_lock(&mut connection, request.page_id).await? {
+                Some(lock) => {
+                    // SQLite stores UTC without an offset. Send an unambiguous
+                    // ISO timestamp so the browser can display its local time.
+                    let expires_at = format!("{}Z", lock.expires_at.replace(' ', "T"));
+                    let message = format!("Pagina in modifica da {}. Scadenza del blocco: {} UTC. Riprova più tardi.", lock.nickname, lock.expires_at);
+                    Ok((StatusCode::CONFLICT, Json(LockConflictResponse {
+                        code: "lock_held",
+                        nickname: lock.nickname,
+                        expires_at,
+                        message,
+                    })).into_response())
+                }
+                None => Ok((StatusCode::CONFLICT, "Impossibile acquisire il blocco: la pagina, la revisione o i permessi sono cambiati. Riapri l’editor.").into_response()),
+            }
         }
     }
 }
