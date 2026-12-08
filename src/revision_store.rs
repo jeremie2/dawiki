@@ -2,7 +2,24 @@
 //! The caller must acquire the write guard before invoking these functions.
 
 use crate::page_metadata::{self, PageMetadata};
-use sqlx::{Sqlite, Transaction};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
+
+/// Recent distinct comments from this author, newest revision first.
+pub async fn recent_comments(
+    connection: &mut SqliteConnection,
+    author_id: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT comment FROM page_revisions
+         WHERE author_id = ? AND comment IS NOT NULL AND trim(comment) <> ''
+         GROUP BY comment
+         ORDER BY MAX(id) DESC
+         LIMIT 20",
+    )
+    .bind(author_id)
+    .fetch_all(connection)
+    .await
+}
 
 /// Append title, Markdown, forum topic and all selected series atomically.
 pub async fn append_revision(

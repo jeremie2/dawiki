@@ -465,3 +465,69 @@ async fn occupied_edit_lock_returns_an_explicit_utc_deadline() {
     assert_eq!(data["expires_at"], format!("{}Z", expires_at.replace(' ', "T")));
     assert!(data.get("token").is_none());
 }
+
+#[tokio::test]
+async fn editor_suggests_only_recent_distinct_comments_of_authenticated_author() {
+    let state = fixture().await;
+    let empty = html(pages::show_create_form(State(state.clone()), headers(1)).await.unwrap()).await;
+    assert!(!empty.contains("revision-comment-suggestions"));
+
+    // Create revisions on different pages, including repeated comments,
+    // a blank comment, and text that must be escaped inside an HTML attribute.
+    for i in 0..22 {
+        let response = pages::create_page(
+            State(state.clone()), headers(1),
+            Json(serde_json::from_value(json!({
+                "path": format!("Pagina{i}"),
+                "markdown": "Testo",
+                "comment": format!("Commento {i:02}"),
+            })).unwrap()),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    for (user, path, comment) in [
+        (2, "Bau", "Commento soltanto di bau"),
+        (1, "Ripetuto", "Commento 21"),
+        (1, "Vuoto", "   "),
+        (1, "Speciale", r#"Citazione "x" <script>alert(1)</script>"#),
+    ] {
+        let response = pages::create_page(
+            State(state.clone()), headers(user),
+            Json(serde_json::from_value(json!({
+                "path": path, "markdown": "Testo", "comment": comment,
+            })).unwrap()),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let response = pages::show_create_form(State(state.clone()), headers(1)).await.unwrap();
+    assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap().to_str().unwrap(), "no-store");
+    let create_html = html(response).await;
+    let options = create_html.split(r#"<datalist id="revision-comment-suggestions">"#)
+        .nth(1).unwrap().split("</datalist>").next().unwrap();
+    assert_eq!(options.matches("<option value=").count(), 20);
+    assert_eq!(options.matches(r#"value="Commento 21""#).count(), 1);
+    assert!(options.find("Citazione").unwrap() < options.find("Commento 21").unwrap());
+    assert!(options.contains("&lt;script&gt;"));
+    assert!(!options.contains("<script>"));
+    assert!(!options.contains("Commento soltanto di bau"));
+    assert!(!options.contains(r#"value="Commento 00""#));
+    assert!(!options.contains(r#"value="""#));
+
+    let edit_html = html(editing::show_edit_form(
+        State(state.clone()), Path("Pagina0".into()), headers(1),
+    ).await.unwrap()).await;
+    assert!(edit_html.contains(options));
+    assert!(edit_html.contains(r#"list="revision-comment-suggestions""#));
+    let locks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_edit_locks")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(locks, 0);
+
+    let other = html(pages::show_create_form(State(state.clone()), headers(2)).await.unwrap()).await;
+    assert!(other.contains(r#"value="Commento soltanto di bau""#));
+    assert!(!other.contains(r#"value="Commento 21""#));
+    assert_eq!(
+        pages::show_create_form(State(state.clone()), HeaderMap::new()).await.unwrap().status(),
+        StatusCode::SEE_OTHER,
+    );
+}

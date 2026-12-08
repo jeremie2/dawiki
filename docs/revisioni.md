@@ -52,6 +52,15 @@ I principali handler si trovano in `src/routes/pages.rs`. L'editor (`static/js/e
 
 `#[serde(default)]` permette di omettere il commento. `normalize_revision_comment()` elimina gli spazi alle estremità, restituisce `None` per un testo vuoto e rifiuta commenti multilinea o superiori a 250 unità UTF-16 (come il limite HTML; alcuni emoji occupano due unità).
 
+Il campo del commento propone fino a 20 commenti distinti già registrati
+nelle revisioni dello stesso utente, dal più recente, tramite un elemento
+HTML `datalist`. Si può sempre scrivere un commento nuovo o lasciarlo vuoto.
+I suggerimenti non dipendono dalla cronologia dei form del browser: li legge
+`recent_comments()` in `src/revision_store.rs`, con l'id dell'utente
+autenticato. Entrambi gli editor sono serviti con `Cache-Control: no-store`.
+Non si salva una cronologia separata né si modificano i lock. La resa dei
+suggerimenti dipende dal browser; la loro assenza non impedisce il salvataggio.
+
 L'editor invia anche l'oggetto `metadata`, che rimane facoltativo per i
 client precedenti: quando manca, la modifica conserva le informazioni correnti. Vedi [metadati.md](metadati.md).
 

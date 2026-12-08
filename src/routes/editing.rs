@@ -50,11 +50,13 @@ pub async fn show_edit_form(
     // Read the text, base revision and metadata in one consistent snapshot.
     let metadata = page_metadata::load_current(&mut *tx, page_id).await?;
     let editor_metadata = EditorMetadata::load(&mut *tx, &metadata).await?;
+    let recent_comments = revision_store::recent_comments(&mut *tx, user.id).await?;
     tx.commit().await?;
 
     let mut context = page_editor_context(&format!("Modifica /{path}"), "edit", &path, &markdown);
     insert_navigation_context(&mut context, Some(&user));
     context.insert("editor_metadata", &editor_metadata);
+    context.insert("recent_comments", &recent_comments);
     context.insert("edit_page_id", &page_id);
     context.insert("edit_base_revision", &base_revision);
     context.insert("edit_csrf", &edit_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);

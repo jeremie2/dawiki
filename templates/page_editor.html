@@ -148,7 +148,14 @@
     <div class="revision-comment-field">
         <label for="revision-comment">Commento alla modifica</label>
         <input type="text" id="revision-comment" name="comment" maxlength="250" {% if mode == "edit" %}readonly{% endif %}
-               placeholder="Es. Corretto un collegamento" autocomplete="off">
+               placeholder="Es. Corretto un collegamento" autocomplete="off"{% if recent_comments %} list="revision-comment-suggestions"{% endif %}>
+        {% if recent_comments %}
+        <datalist id="revision-comment-suggestions">
+            {% for comment in recent_comments %}
+            <option value="{{ comment }}"></option>
+            {% endfor %}
+        </datalist>
+        {% endif %}
     </div>
     <div class="editor-action-buttons">
         <button type="button" id="btn-cancel" {% if mode == "edit" %}disabled{% endif %}>Annulla</button>

@@ -2,7 +2,7 @@ use axum::{
     extract::{Form, Path, Query, State},
     response::{Html, IntoResponse, Response},
     Json,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::Redirect,
 };
 use serde::{Deserialize, Serialize};
@@ -546,6 +546,7 @@ pub async fn show_create_form(
     let editor_metadata = page_metadata::EditorMetadata::load(
         &mut connection, &page_metadata::PageMetadata::default(),
     ).await?;
+    let recent_comments = revision_store::recent_comments(&mut connection, user.id).await?;
     drop(connection);
     let mut context = page_editor_context(
         "Crea nuova pagina",
@@ -554,9 +555,12 @@ pub async fn show_create_form(
         "",
     );
     context.insert("editor_metadata", &editor_metadata);
+    context.insert("recent_comments", &recent_comments);
     insert_navigation_context(&mut context, Some(&user));
 
-    render_template(&state.tera, "page_editor.html", context)
+    let mut response = render_template(&state.tera, "page_editor.html", context)?;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// Creates a page after checking authentication.
