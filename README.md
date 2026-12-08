@@ -1,10 +1,16 @@
-# dawiki
+# DaWiki
 
 This project aims to explore ways to add wiki functionality to a website. It is not necessarily a wiki framework.
 
 > ⚠️ This is a work in progress/early stage; use in a production environment is not recommended.
 
 > 📝 Sorry if the user interface is in Italian... This because if the project will reach good results it could be used in an Italian website and it's not intended to be a real *framework*. The code (function names, variables, comments, etc..) is all in English.
+
+Here a page example in light and dark theme:
+
+![Light theme](screenshots/page_light_theme.png)
+
+![Dark theme](screenshots/page_dark_theme.png)
 
 # Prerequisites
 
