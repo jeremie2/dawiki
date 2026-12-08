@@ -1,0 +1,39 @@
+   Compiling dawiki v0.1.0 (/home/pinguinux/dawiki)
+warning: constant `HOME_PAGE_PATH` is never used
+  --> src/main.rs:24:7
+   |
+24 | const HOME_PAGE_PATH: &str = "Documentazione";
+   |       ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dawiki` (bin "dawiki" test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 6.82s
+     Running unittests src/main.rs (target/release/build/dawiki/18e7cb6adc7a94b0/out/dawiki-18e7cb6adc7a94b0)
+
+running 1 test
+test render_benchmark::sqlite::compare_sqlite ... 
+DaWiki Step 2: SQLite 3.46.0, 60 pages, one initial revision each
+3 rounds x 300 samples/mode/size, 200 ms warm-up/round
+Sequential warm reads, pool size 1, journal_mode DELETE, durations in us.
+target_kib,markdown_bytes,html_bytes,toc_bytes,mode,samples,mean_us,p50_us,p95_us,p99_us,round_p50_min_us,round_p50_max_us
+1,1024,1799,273,sqlite_dynamic,900,203.925,197.968,222.042,343.197,197.156,198.709
+1,1024,1799,273,sqlite_pregenerated,900,74.697,69.680,94.976,115.324,69.388,81.321
+5,5163,9251,1601,sqlite_dynamic,900,601.966,599.262,618.869,728.593,597.159,601.456
+5,5163,9251,1601,sqlite_pregenerated,900,81.823,81.391,96.519,126.485,73.406,86.040
+20,20496,37235,6722,sqlite_dynamic,900,2007.673,1991.357,2077.727,2412.498,1974.034,1998.830
+20,20496,37235,6722,sqlite_pregenerated,900,87.290,84.767,105.446,134.680,84.647,84.838
+50,51264,93507,17071,sqlite_dynamic,900,4611.815,4551.810,4923.219,5173.023,4545.858,4578.779
+50,51264,93507,17071,sqlite_pregenerated,900,108.742,103.321,129.922,147.503,103.012,108.271
+100,102428,187727,34627,sqlite_dynamic,900,9074.389,9012.039,9541.501,9696.109,9000.237,9039.270
+100,102428,187727,34627,sqlite_pregenerated,900,161.440,159.496,185.845,233.924,144.669,161.169
+250,256066,469609,87067,sqlite_dynamic,900,22068.414,22017.320,22410.420,23412.831,21982.315,22037.378
+250,256066,469609,87067,sqlite_pregenerated,900,305.547,292.974,359.637,593.803,284.829,308.342
+storage,mode,bytes
+storage,sqlite_dynamic,8949760
+storage,sqlite_pregenerated,18436096
+storage,extra_bytes,9486336
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 43.30s
+

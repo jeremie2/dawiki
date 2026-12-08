@@ -8,6 +8,9 @@ mod page_path;
 mod revision_store;
 mod routes;
 
+#[cfg(test)]
+mod render_benchmark;
+
 use crate::app_state::AppState;
 use axum::{
     routing::{get, post},
