@@ -185,3 +185,46 @@ La prova isola sostanzialmente il risparmio di elaborazione e il throughput
 del percorso di consultazione anonima, non simula utenti con tempi di
 lettura umani né tutto il carico reale del wiki. Il confronto sarà
 completato dalla misura del costo di salvataggio, prima di decidere la cache.
+
+## Step 4 — Salvataggio delle revisioni
+
+```bash
+touch src/render_benchmark.rs src/render_benchmark/save.rs
+cargo test --locked
+set -o pipefail
+cargo test --release --locked render_benchmark::save::compare_save -- --ignored --nocapture --test-threads=1 2>&1 | tee benchmark-step4.txt
+```
+
+Due DB temporanei su file, stesse migrazioni e stesse 60 pagine dei test
+precedenti. Autore fittizio, metadati editoriali uguali e una revisione
+iniziale per pagina. Si misura il nucleo transazionale del salvataggio
+di una modifica effettiva del Markdown, non l'intera richiesta HTTP.
+
+Il timer comprende le funzioni reali di consumo del blocco di modifica
+e aggiornamento dello snapshot con nuova revisione, il commit e, nella
+modalità pregenerata, il rendering HTML/TOC prima della transazione e
+un UPDATE aggiuntivo delle due colonne sperimentali nella medesima
+transazione. La preparazione del testo, acquisizione del blocco, lettura
+dei metadati già validati e scelta della pagina sono fuori timer.
+Niente autenticazione HTTP, modifica dei metadati, salvataggi identici,
+concorrenza di scritture, ripristino o creazione di nuove pagine nel
+benchmark. L'UPDATE aggiuntivo è una scelta sperimentale conservativa:
+l'implementazione definitiva potrebbe combinarlo con l'UPDATE
+del Markdown e usare altre ottimizzazioni.
+
+Tre serie da 30 modifiche misurate per modalità e dimensione, precedute
+da 10 salvataggi di riscaldamento per serie; percorsi a rotazione, ordine
+alternato. In tutto 1080 salvataggi cronometrati e 360 di riscaldamento.
+Ogni pagina arriva a 13 revisioni, inclusa quella iniziale. Si verifica
+fuori timer che il testo corrente e le revisioni attese esistano in
+entrambe le copie, che i metadati dell'ultima revisione siano preservati,
+che la cache corrisponda esattamente al rendering del Markdown finale e
+che non rimangano blocchi. Si rilevano journal_mode e synchronous.
+Nessun database di lavoro, modifica al renderer o dipendenza aggiuntiva.
+
+Output CSV in microsecondi: mean_us, p50_us, p95_us, p99_us del salvataggio
+completo e mediane separate di generazione e transazione. Le mediane
+separate non sono additive. P99 con 90 campioni ha una risoluzione limitata
+e coincide con il massimo nel metodo nearest rank. Il costo di scrittura
+dipende dal filesystem temporaneo e dalla configurazione SQLite, quindi
+non è automaticamente una stima del server reale.

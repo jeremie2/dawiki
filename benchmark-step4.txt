@@ -1,0 +1,35 @@
+   Compiling dawiki v0.1.0 (/home/pinguinux/dawiki)
+warning: constant `HOME_PAGE_PATH` is never used
+  --> src/main.rs:24:7
+   |
+24 | const HOME_PAGE_PATH: &str = "Documentazione";
+   |       ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dawiki` (bin "dawiki" test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 7.91s
+     Running unittests src/main.rs (target/release/build/dawiki/18e7cb6adc7a94b0/out/dawiki-18e7cb6adc7a94b0)
+
+running 1 test
+test render_benchmark::save::compare_save ... 
+DaWiki Step 4: changed snapshots with real write guard and history
+3 rounds x 30 saves/mode/size, 10 warm-up saves/round.
+Sequential saves, pool size 1, journal_mode delete, synchronous 2. Durations in us.
+target_kib,edited_markdown_bytes,mode,samples,mean_us,p50_us,p95_us,p99_us,generation_p50_us,transaction_p50_us
+1,1056,save_dynamic,90,356.632,314.013,573.144,1103.970,0.000,313.943
+1,1056,save_pregenerated,90,543.962,480.793,905.721,1096.075,137.696,341.925
+5,5195,save_dynamic,90,355.723,339.641,480.923,654.866,0.000,339.581
+5,5195,save_pregenerated,90,912.631,879.263,1012.119,1568.953,515.557,367.462
+20,20528,save_dynamic,90,369.802,354.899,461.577,733.362,0.000,354.829
+20,20528,save_pregenerated,90,2401.048,2345.554,2728.956,2833.280,1862.077,480.833
+50,51296,save_dynamic,90,401.997,395.775,455.566,520.036,0.000,395.714
+50,51296,save_pregenerated,90,4971.277,4963.344,5041.811,5232.675,4418.483,542.346
+100,102460,save_dynamic,90,479.040,469.461,511.299,968.578,0.000,469.391
+100,102460,save_pregenerated,90,9981.897,10086.345,10618.914,11286.353,8683.450,1403.837
+250,256098,save_dynamic,90,728.616,706.572,899.229,1522.206,0.000,706.502
+250,256098,save_pregenerated,90,25787.373,24697.250,30167.045,31372.422,22261.188,2529.877
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 50 filtered out; finished in 6.82s
+
