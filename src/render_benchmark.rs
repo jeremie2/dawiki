@@ -214,3 +214,4 @@ fn compare() {
 }
 
 mod sqlite;
+mod http;

@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const PAGES_PER_SIZE: usize = 10;
+pub(super) const PAGES_PER_SIZE: usize = 10;
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -23,10 +23,10 @@ enum Mode {
 }
 
 // Only remove the fresh directory successfully created by this test.
-struct LabDir(PathBuf);
+pub(super) struct LabDir(pub(super) PathBuf);
 
 impl LabDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -49,13 +49,17 @@ impl Drop for LabDir {
 }
 
 async fn database(path: &Path) -> SqlitePool {
+    database_with_connections(path, 1).await
+}
+
+pub(super) async fn database_with_connections(path: &Path, max_connections: u32) -> SqlitePool {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Delete);
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(1)
+        .max_connections(max_connections)
         .connect_with(options)
         .await
         .expect("Cannot open isolated benchmark database");
@@ -63,11 +67,11 @@ async fn database(path: &Path) -> SqlitePool {
     pool
 }
 
-fn page_path(size: usize, index: usize) -> String {
+pub(super) fn page_path(size: usize, index: usize) -> String {
     format!("Benchmark/Guida-{size}-{index}")
 }
 
-async fn seed(dynamic: &SqlitePool, cached: &SqlitePool) {
+pub(super) async fn seed(dynamic: &SqlitePool, cached: &SqlitePool) {
     // Experimental schema only; no migration is added to the application.
     sqlx::query("ALTER TABLE pages ADD COLUMN html TEXT NOT NULL DEFAULT ''")
         .execute(cached).await.unwrap();

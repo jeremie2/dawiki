@@ -473,14 +473,66 @@ async fn view_page_by_path(
     headers: &HeaderMap,
     show_source: bool,
 ) -> AppResult {
+    view_page_with_mode(state, path, headers, show_source, PageReadMode::Dynamic).await
+}
+
+enum PageReadMode {
+    Dynamic,
+    #[cfg(test)]
+    Pregenerated,
+}
+
+// Only the test binary exposes this alternate handler. It shares the normal
+// page-view path below (metadata, permissions, navigation and Tera).
+#[cfg(test)]
+pub(crate) async fn view_page_pregenerated(
+    State(state): State<std::sync::Arc<AppState>>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path)
+        .map_err(|error| AppError::BadRequest(error.to_string()))?;
+    view_page_with_mode(&state, &path, &headers, false, PageReadMode::Pregenerated).await
+}
+
+async fn view_page_with_mode(
+    state: &AppState,
+    path: &str,
+    headers: &HeaderMap,
+    show_source: bool,
+    mode: PageReadMode,
+) -> AppResult {
     let mut tx = state.database.begin().await?;
-    let page = sqlx::query_as::<_, PageRow>(
-        "SELECT id, title, markdown, is_protected FROM pages WHERE path = ?",
-    )
-    .bind(path)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))?;
+    let (page, pregenerated): (Option<PageRow>, Option<crate::markdown::RenderedMarkdown>) =
+        match mode {
+            PageReadMode::Dynamic => {
+                let page = sqlx::query_as::<_, PageRow>(
+                    "SELECT id, title, markdown, is_protected FROM pages WHERE path = ?",
+                )
+                .bind(path)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| AppError::Internal(error.to_string()))?;
+                (page, None)
+            }
+            #[cfg(test)]
+            PageReadMode::Pregenerated => {
+                let row: Option<(i64, String, String, String, i64)> = sqlx::query_as(
+                    "SELECT id, title, html, toc_html, is_protected FROM pages WHERE path = ?",
+                )
+                .bind(path)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| AppError::Internal(error.to_string()))?;
+                match row {
+                    Some((id, title, html, toc_html, is_protected)) => (
+                        Some(PageRow { id, title, markdown: String::new(), is_protected }),
+                        Some(crate::markdown::RenderedMarkdown { html, toc_html }),
+                    ),
+                    None => (None, None),
+                }
+            }
+        };
 
     let Some(page) = page else {
         return Err(AppError::NotFound(format!(
@@ -513,7 +565,10 @@ async fn view_page_by_path(
         context.insert("markdown", &page.markdown);
         context
     } else {
-        let rendered = render_markdown(&page.markdown)?;
+        let rendered = match pregenerated {
+            Some(rendered) => rendered,
+            None => render_markdown(&page.markdown)?,
+        };
         page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
     };
     if let (Some(metadata), Some(guide)) = (metadata, guide) {

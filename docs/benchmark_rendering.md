@@ -131,3 +131,57 @@ Verificare la registrazione:
 cargo test --release --locked -- --list | grep render_benchmark
 ```
 Entrambi i test compare e compare_sqlite devono risultare presenti.
+
+## Step 3 — HTTP su loopback, anche concorrente
+
+```bash
+touch src/routes/pages.rs src/render_benchmark.rs src/render_benchmark/sqlite.rs src/render_benchmark/http.rs
+cargo check --locked
+cargo test --locked
+cargo test --release --locked -- --list | grep render_benchmark
+set -o pipefail
+cargo test --release --locked render_benchmark::http::compare_http -- --ignored --nocapture --test-threads=1 2>&1 | tee benchmark-step3.txt
+```
+
+Il nuovo handler pregenerato esiste solo nel binario di test
+(`#[cfg(test)]`); il normale server non espone questa modalità e continua
+a usare Markdown. Entrambe le modalità attraversano la stessa logica
+di visualizzazione corrente, compresi transazione, metadati editoriali,
+catalogo del supporto, navigazione/permessi del visitatore anonimo e
+template Tera. Soltanto la lettura del corpo e il rendering differiscono.
+
+Si riutilizzano corpus e database temporanei dello Step 2, aggiungendo
+metadati sintetici (Ubuntu 24.04 e argomento forum) alle pagine correnti
+in entrambe le copie. Due listener Axum su porte effimere di
+127.0.0.1, nessun accesso al database di lavoro e nessuna nuova
+dipendenza. Verifica preventiva di uguaglianza byte per byte delle
+risposte HTTP complete per tutte le 60 pagine, fuori dal cronometro.
+Ogni risposta misurata deve avere stato 200 e corpo completo della
+lunghezza prevista.
+
+Per ciascuna delle 6 dimensioni, 1, 6 e 12 connessioni concorrenti
+HTTP/1.1 keep-alive, una richiesta in corso per connessione, 2 serie da
+600 richieste per modalità e scenario (43.200 risposte cronometrate).
+Riscaldamento di 24 richieste per serie, ordine alternato. Sei worker
+Tokio fissi, pool SQLx massimo 8 connessioni per database, journal DELETE,
+letture calde e nessuna scrittura durante il carico. Il client è nello
+stesso processo del server; il traffico non esce dalla macchina.
+La latenza include invio, elaborazione, trasferimento e lettura integrale
+della risposta; apertura della connessione fuori dal cronometro.
+Nessuno scaricamento di immagini, CSS o JavaScript; niente browser,
+compressione o rete esterna. Il server reale non viene avviato.
+Il test può richiedere alcuni minuti.
+
+Formato CSV:
+- target_kib, concurrency, mode, requests, example_body_bytes.
+- wall_seconds: somma dei tempi di parete delle due serie misurate.
+- requests_per_second: richieste completate / wall_seconds.
+- mean_us, p50_us, p95_us, p99_us: latenza per richiesta, microsecondi.
+- process_cpu_ms_per_request: CPU cumulativa user+system del processo
+  (client + server + SQLx + Tokio), da /proc/self/stat e getconf CLK_TCK.
+  Non è CPU del solo server; NA se indisponibile. Risoluzione limitata dai tick.
+
+La prova isola sostanzialmente il risparmio di elaborazione e il throughput
+del percorso di consultazione anonima, non simula utenti con tempi di
+lettura umani né tutto il carico reale del wiki. Il confronto sarà
+completato dalla misura del costo di salvataggio, prima di decidere la cache.
