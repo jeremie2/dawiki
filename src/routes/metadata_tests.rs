@@ -96,6 +96,21 @@ async fn restore(
     ).await
 }
 
+async fn cached_render(state: &Arc<AppState>, page: i64) -> (Option<String>, Option<String>, Option<i64>) {
+    sqlx::query_as("SELECT html, toc_html, render_version FROM pages WHERE id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap()
+}
+
+async fn assert_current_render(state: &Arc<AppState>, page: i64) {
+    let source: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap();
+    let expected = crate::markdown::render_markdown(&source).unwrap();
+    assert_eq!(
+        cached_render(state, page).await,
+        (Some(expected.html), Some(expected.toc_html), Some(crate::render_cache::RENDER_VERSION)),
+    );
+}
+
 async fn current_number(state: &Arc<AppState>, page: i64) -> i64 {
     sqlx::query_scalar("SELECT MAX(revision_number) FROM page_revisions WHERE page_id = ?")
         .bind(page).fetch_one(&state.database).await.unwrap()
@@ -216,6 +231,8 @@ async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages").fetch_one(&state.database).await.unwrap();
     assert_eq!(count, 0);
     assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
+    let original_cache = cached_render(&state, 1).await;
+    assert_current_render(&state, 1).await;
     let token = lease(&state, 1, 1, 1).await;
 
     // Unauthorized user and stale revision cannot consume the genuine lease.
@@ -224,6 +241,8 @@ async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
     assert_eq!(save(&state, 1, 1, 2, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::CONFLICT);
     assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(invalid)).await, Err(AppError::InvalidMetadata(_))));
     assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(metadata(&[], "https://evil.test/viewtopic.php?t=1"))).await, Err(AppError::InvalidMetadata(_))));
+
+    assert_eq!(cached_render(&state, 1).await, original_cache);
 
     // Force a database error at the last snapshot write, after updating current state.
     sqlx::query(
@@ -234,12 +253,15 @@ async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
     assert_eq!(current_number(&state, 1).await, 1);
     let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id = 1").fetch_one(&state.database).await.unwrap();
     assert_eq!(markdown, "Testo invariato");
+    assert_eq!(cached_render(&state, 1).await, original_cache);
     assert_eq!(current_metadata(&state, 1).await, page_metadata::PageMetadata::default());
     sqlx::query("DROP TRIGGER fail_snapshot").execute(&state.database).await.unwrap();
 
     // The original lock was restored by rollback, so the same token works.
     assert_eq!(save(&state, 1, 1, 1, &token, "Testo alterato", Some(valid.clone())).await.unwrap().status(), StatusCode::OK);
     assert_eq!(current_number(&state, 1).await, 2);
+    assert_current_render(&state, 1).await;
+    assert_ne!(cached_render(&state, 1).await, original_cache);
     assert_eq!(current_metadata(&state, 1).await, historical_metadata(&state, 1, 2).await);
     let token = lease(&state, 1, 1, 2).await;
 
@@ -258,6 +280,8 @@ async fn invalid_metadata_and_snapshot_errors_roll_back_everything() {
     assert_eq!(current_metadata(&state, 1).await, page_metadata::PageMetadata::default());
     let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id = 1").fetch_one(&state.database).await.unwrap();
     assert_eq!(markdown, "Testo invariato");
+    assert_eq!(cached_render(&state, 1).await, original_cache);
+    assert_current_render(&state, 1).await;
 }
 
 
@@ -530,4 +554,102 @@ async fn editor_suggests_only_recent_distinct_comments_of_authenticated_author()
         pages::show_create_form(State(state.clone()), HeaderMap::new()).await.unwrap().status(),
         StatusCode::SEE_OTHER,
     );
+}
+
+#[tokio::test]
+async fn pregenerated_cache_follows_canonical_writes_and_not_reads() {
+    let state = fixture().await;
+    let first = "[IND-3]\n\n# Titolo\n\n## Sezione\n\n<script>alert(1)</script>\n\n**Testo**";
+    let response = pages::create_page(
+        State(state.clone()), headers(1), Json(serde_json::from_value(json!({
+            "path": "Prova", "markdown": first, "comment": "Prima versione",
+        })).unwrap()),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial_cache = cached_render(&state, 1).await;
+    assert_current_render(&state, 1).await;
+    assert!(!initial_cache.0.as_ref().unwrap().contains("<script"));
+    assert!(!initial_cache.1.as_ref().unwrap().is_empty());
+
+    // A changed source produces a new cache and revision, including an empty TOC.
+    let second = "Solo testo";
+    let token = lease(&state, 1, 1, 1).await;
+    assert_eq!(save(&state, 1, 1, 1, &token, second, None).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, 1).await, 2);
+    assert_current_render(&state, 1).await;
+    let second_cache = cached_render(&state, 1).await;
+    assert_ne!(initial_cache, second_cache);
+    assert_eq!(second_cache.1.as_deref(), Some(""));
+
+    // Metadata-only edit keeps the rendered bytes identical but creates a revision.
+    let token = lease(&state, 1, 1, 2).await;
+    assert_eq!(save(&state, 1, 1, 2, &token, second, Some(metadata(&["24.04"], "")))
+        .await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, 1).await, 3);
+    assert_eq!(cached_render(&state, 1).await, second_cache);
+
+    let token = lease(&state, 1, 1, 3).await;
+    assert_eq!(save(&state, 1, 1, 3, &token, second, None).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, 1).await, 3);
+    assert_eq!(cached_render(&state, 1).await, second_cache);
+
+    // An identical save must not change editorial timestamps or revision count.
+    // The legacy NULL state is intentionally left to the later backfill step.
+    sqlx::query("UPDATE pages SET updated_at='2000-01-01 00:00:00',
+        html=NULL,toc_html=NULL,render_version=NULL WHERE id=1")
+        .execute(&state.database).await.unwrap();
+    let token = lease(&state, 1, 1, 3).await;
+    assert_eq!(save(&state, 1, 1, 3, &token, second, None).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, 1).await, 3);
+    assert_eq!(cached_render(&state, 1).await, (None, None, None));
+    let timestamp: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id=1")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(timestamp, "2000-01-01 00:00:00");
+
+    // Step 2 still renders dynamically, even for an uncached page.
+    let body = html(pages::view_page(State(state.clone()), Path("Prova".into()), HeaderMap::new())
+        .await.unwrap()).await;
+    assert!(body.contains(second));
+    assert_eq!(cached_render(&state, 1).await, (None, None, None));
+
+    // A restoration failure also rolls back the page and cache together.
+    sqlx::query("CREATE TRIGGER fail_restore_revision BEFORE INSERT ON page_revisions
+        BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        .execute(&state.database).await.unwrap();
+    assert!(matches!(restore(&state, 1, 1, 3, 1).await, Err(AppError::Internal(_))));
+    assert_eq!(current_number(&state, 1).await, 3);
+    assert_eq!(cached_render(&state, 1).await, (None, None, None));
+    let source: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id=1")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(source, second);
+    sqlx::query("DROP TRIGGER fail_restore_revision").execute(&state.database).await.unwrap();
+
+    assert_eq!(restore(&state, 1, 1, 3, 1).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(current_number(&state, 1).await, 4);
+    assert_current_render(&state, 1).await;
+    assert_eq!(cached_render(&state, 1).await, initial_cache);
+    let historical: Vec<String> = sqlx::query_scalar(
+        "SELECT markdown FROM page_revisions WHERE page_id=1 ORDER BY revision_number"
+    ).fetch_all(&state.database).await.unwrap();
+    assert_eq!(historical, vec![first.to_string(), second.to_string(), second.to_string(), first.to_string()]);
+    let old_body = html(pages::view_revision(
+        State(state.clone()), Path((2, "Prova".into())), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(old_body.contains(second));
+    assert_eq!(cached_render(&state, 1).await, initial_cache);
+}
+
+#[tokio::test]
+async fn pregenerated_creation_rolls_back_if_first_revision_fails() {
+    let state = fixture().await;
+    sqlx::query("CREATE TRIGGER fail_first_revision BEFORE INSERT ON page_revisions
+        BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        .execute(&state.database).await.unwrap();
+    assert!(matches!(create(&state, "Prova", None).await, Err(AppError::Internal(_))));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(count, 0);
+    sqlx::query("DROP TRIGGER fail_first_revision").execute(&state.database).await.unwrap();
+    assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
+    assert_current_render(&state, 1).await;
 }

@@ -5,6 +5,7 @@ mod html_sanitizer;
 mod markdown;
 mod page_metadata;
 mod page_path;
+mod render_cache;
 mod revision_store;
 mod routes;
 

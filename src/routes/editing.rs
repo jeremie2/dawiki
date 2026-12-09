@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path,
     page_metadata::{self, EditorMetadata, MetadataInput}, revision_store};
+use crate::render_cache::PreparedRender;
 use super::{
     auth::{current_user, edit_form_token},
     pages::{
@@ -209,6 +210,8 @@ pub async fn update_page(
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let comment = normalize_revision_comment(&payload.comment)?;
+    // CPU work before the write transaction; the lease is still checked below.
+    let prepared = PreparedRender::new(&payload.markdown)?;
     let mut tx = state.database.begin().await?;
 
     // This DELETE is the first write. SQLite serializes competing writers.
@@ -225,7 +228,7 @@ pub async fn update_page(
         None => None,
     };
     revision_store::update_snapshot(
-        &mut tx, page_id, None, &payload.markdown, metadata.as_ref(), user.id, comment,
+        &mut tx, page_id, None, &prepared, metadata.as_ref(), user.id, comment,
     ).await?;
     tx.commit().await?;
     Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())

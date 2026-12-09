@@ -13,6 +13,7 @@ use crate::routes::auth::{current_user, restore_form_token, UserRole};
 use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
+use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use crate::page_path::{normalize_page_path, page_title_from_path};
 use crate::{page_metadata::{self, MetadataInput}, revision_store};
 
@@ -324,8 +325,11 @@ pub async fn restore_revision(
              WHERE page_id = ? AND revision_number = ?",
         ).bind(id).bind(number).fetch_one(&mut *tx).await?;
         let metadata = page_metadata::load_revision(&mut *tx, revision_id).await?;
+        // The authorized historical snapshot was read under the write guard.
+        // Prepare from that exact source, avoiding a second (unguarded) read.
+        let prepared = PreparedRender::new(&markdown)?;
         revision_store::update_snapshot(
-            &mut tx, id, Some(&title), &markdown, Some(&metadata), user.id, Some(comment),
+            &mut tx, id, Some(&title), &prepared, Some(&metadata), user.id, Some(comment),
         ).await?;
     } else {
         let row = sqlx::query_as::<_, (i64, i64, bool)>(
@@ -577,15 +581,20 @@ pub async fn create_page(
 
     let comment = normalize_revision_comment(&payload.comment)?;
     let title = page_title_from_path(&path);
+    let prepared = PreparedRender::new(&payload.markdown)?;
 
-    // The page and its first revision must be committed together.
+    // The page, its rendering and its first revision must be committed together.
     let mut tx = state.database.begin().await?;
     let result = sqlx::query(
-        "INSERT INTO pages (path, title, markdown) VALUES (?, ?, ?)",
+        "INSERT INTO pages (path, title, markdown, html, toc_html, render_version)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&path)
     .bind(&title)
-    .bind(&payload.markdown)
+    .bind(prepared.markdown())
+    .bind(prepared.html())
+    .bind(prepared.toc_html())
+    .bind(RENDER_VERSION)
     .execute(&mut *tx)
     .await;
 
