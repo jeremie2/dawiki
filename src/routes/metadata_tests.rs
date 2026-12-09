@@ -606,7 +606,7 @@ async fn pregenerated_cache_follows_canonical_writes_and_not_reads() {
         .fetch_one(&state.database).await.unwrap();
     assert_eq!(timestamp, "2000-01-01 00:00:00");
 
-    // Step 2 still renders dynamically, even for an uncached page.
+    // Uncached pages still render dynamically, without writing on read.
     let body = html(pages::view_page(State(state.clone()), Path("Prova".into()), HeaderMap::new())
         .await.unwrap()).await;
     assert!(body.contains(second));
@@ -652,4 +652,98 @@ async fn pregenerated_creation_rolls_back_if_first_revision_fails() {
     sqlx::query("DROP TRIGGER fail_first_revision").execute(&state.database).await.unwrap();
     assert!(create(&state, "Prova", None).await.unwrap().status().is_success());
     assert_current_render(&state, 1).await;
+}
+
+#[tokio::test]
+async fn pregenerated_views_use_valid_cache_and_fall_back_without_writes() {
+    let state = fixture().await;
+    let source = "[IND-3]\n\n# Titolo\n\n## Sezione\n\n**Testo canonico**";
+    let response = pages::create_page(
+        State(state.clone()), headers(1), Json(serde_json::from_value(json!({
+            "path": "Prova", "markdown": source,
+            "metadata": metadata(&["24.04"], "https://forum.ubuntu-it.org/viewtopic.php?t=620826"),
+        })).unwrap()),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial_cache = cached_render(&state, 1).await;
+
+    async fn published(state: &Arc<AppState>, headers: HeaderMap) -> String {
+        html(pages::view_page(State(state.clone()), Path("Prova".into()), headers).await.unwrap()).await
+    }
+
+    // The full response is identical for a genuine hit and a dynamic miss.
+    let cached_response = published(&state, HeaderMap::new()).await;
+    assert!(cached_response.contains("<strong>Testo canonico</strong>"));
+    assert!(cached_response.contains("desktop-only-toc"));
+    assert!(cached_response.contains("620826"));
+    sqlx::query("UPDATE pages SET html=NULL,toc_html=NULL,render_version=NULL WHERE id=1")
+        .execute(&state.database).await.unwrap();
+    let dynamic_response = published(&state, HeaderMap::new()).await;
+    assert_eq!(cached_response, dynamic_response);
+    assert_eq!(cached_render(&state, 1).await, (None, None, None));
+
+    // An unrecognized renderer version is never shown, even if both strings exist.
+    sqlx::query("UPDATE pages SET html='<p>OLD_CACHE_MARKER</p>',
+        toc_html='<p>OLD_TOC_MARKER</p>',render_version=? WHERE id=1")
+        .bind(crate::render_cache::RENDER_VERSION + 1)
+        .execute(&state.database).await.unwrap();
+    let stale_cache = cached_render(&state, 1).await;
+    assert_eq!(published(&state, HeaderMap::new()).await, dynamic_response);
+    assert_eq!(cached_render(&state, 1).await, stale_cache);
+
+    // Harmless synthetic markers in this isolated DB prove the cache really is
+    // selected, rather than a second dynamic render yielding the same bytes.
+    sqlx::query("UPDATE pages SET html='<p>CACHE_HIT_MARKER</p>',
+        toc_html='<p>TOC_HIT_MARKER</p>',render_version=?,is_protected=1 WHERE id=1")
+        .bind(crate::render_cache::RENDER_VERSION)
+        .execute(&state.database).await.unwrap();
+    let marker_cache = cached_render(&state, 1).await;
+    let anonymous = published(&state, HeaderMap::new()).await;
+    assert!(anonymous.contains("<p>CACHE_HIT_MARKER</p>"));
+    assert!(anonymous.contains("<p>TOC_HIT_MARKER</p>"));
+    assert!(!anonymous.contains("Testo canonico"));
+    assert!(anonymous.contains("620826"));
+    assert!(anonymous.contains("Pagina protetta"));
+    let standard = published(&state, headers(1)).await;
+    let admin = published(&state, headers(2)).await;
+    assert!(!standard.contains(">Modifica</a>"));
+    assert!(admin.contains(">Modifica</a>"));
+    assert!(admin.contains("CACHE_HIT_MARKER") && standard.contains("CACHE_HIT_MARKER"));
+
+    // Original source and revision views must ignore even a current-version cache.
+    let source_body = html(pages::view_source(
+        State(state.clone()), Path("Prova".into()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(source_body.contains("**Testo canonico**"));
+    assert!(!source_body.contains("CACHE_HIT_MARKER"));
+    let revision_body = html(pages::view_revision(
+        State(state.clone()), Path((1, "Prova".into())), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(revision_body.contains("<strong>Testo canonico</strong>"));
+    assert!(!revision_body.contains("CACHE_HIT_MARKER"));
+    assert_eq!(cached_render(&state, 1).await, marker_cache);
+    assert_eq!(current_number(&state, 1).await, 1);
+
+    // Restore the genuine cache in the fixture; no production DB is involved.
+    sqlx::query("UPDATE pages SET html=?,toc_html=?,render_version=?,is_protected=0 WHERE id=1")
+        .bind(initial_cache.0.as_deref()).bind(initial_cache.1.as_deref()).bind(initial_cache.2)
+        .execute(&state.database).await.unwrap();
+    assert_current_render(&state, 1).await;
+    assert_eq!(published(&state, HeaderMap::new()).await, cached_response);
+}
+
+#[tokio::test]
+async fn pregenerated_home_accepts_empty_cached_strings() {
+    let state = fixture().await;
+    assert!(create(&state, "Documentazione", None).await.unwrap().status().is_success());
+    // Empty strings (not NULL) are valid: do not fall back to "Testo invariato".
+    sqlx::query("UPDATE pages SET html='',toc_html='',render_version=? WHERE id=1")
+        .bind(crate::render_cache::RENDER_VERSION)
+        .execute(&state.database).await.unwrap();
+    let before = cached_render(&state, 1).await;
+    let body = html(pages::view_home(State(state.clone()), HeaderMap::new()).await.unwrap()).await;
+    assert!(body.contains("wiki-content"));
+    assert!(!body.contains("Testo invariato"));
+    assert!(!body.contains("desktop-only-toc"));
+    assert_eq!(cached_render(&state, 1).await, before);
 }

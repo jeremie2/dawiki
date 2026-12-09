@@ -123,3 +123,125 @@ La nuova pagina deve avere render_version = 1, HTML e TOC non NULL
 revisione. Ripristino effettivo: nuova revisione e cache coerente con
 il testo ripristinato. La suite contiene inoltre test integrati reali
 di equivalenza, sanificazione, no-op e rollback di create/edit/restore.
+
+## Step 3 — Consultazione della cache
+
+La vista pubblica della pagina corrente, inclusa la home, usa la
+cache solo quando `render_version` coincide con `RENDER_VERSION`
+e corpo/TOC sono entrambi non NULL. Un TOC vuoto è valido.
+
+Una sola query seleziona condizionalmente le colonne: in caso di
+cache valida restituisce HTML e TOC, non il testo Markdown; altrimenti
+restituisce esclusivamente Markdown. Metadati e catalogo continuano
+a essere letti nella stessa transazione; l'eventuale rendering
+dinamico avviene dopo il commit. Il risultato della cache deve essere
+stato prodotto dal renderer server-side già sanificato: non si
+riapplica il sanitizer a ogni richiesta.
+
+La vista del sorgente legge sempre solo Markdown e lo mostra con
+escaping. Le revisioni storiche continuano a usare il loro Markdown.
+Sessioni, permessi, metadati editoriali, scadenze del supporto Ubuntu
+e template restano dinamici, anche in caso di cache valida.
+
+Nessuna scrittura durante la consultazione, anche quando la cache è
+assente oppure obsoleta. La rigenerazione delle pagine esistenti
+verrà affrontata nello Step 4. Non modificare direttamente Markdown
+o HTML in un DB reale senza rispettare il contratto della cache.
+
+### Collaudo dello Step 3
+
+```bash
+cargo check --locked
+cargo test --locked
+cargo run --locked
+```
+
+Aprire una pagina già pregenerata nello Step 2 e una pagina precedente
+ancora senza cache; verificare contenuto, TOC, menu Azioni, metadati,
+sorgente e revisioni. Provare anche la home e la visualizzazione con
+e senza login. Il numero di cache valide non aumenta semplicemente
+consultando le pagine:
+
+```bash
+sqlite3 wiki-pregenerated.db "SELECT count(*) AS pages, count(CASE WHEN render_version=1 THEN 1 END) AS cached FROM pages;"
+```
+
+I test integrati isolati confrontano byte per byte l'intera risposta
+cache hit/fallback. Usano inoltre marcatori innocui in un DB di test
+per dimostrare la scelta effettiva del ramo, il rifiuto della cache
+di versione diversa, la correttezza del sorgente e dello storico,
+i permessi dinamici, l'assenza di scritture e gli output vuoti.
+
+## Step 4 — Rigenerazione e invalidazione
+
+La manutenzione è un comando esplicito, non una richiesta HTTP e
+non un'operazione automatica eseguita all'avvio o durante le letture.
+Usare il database previsto da `DATABASE_URL` (controllare `.env`
+e eventuali variabili d'ambiente); arrestare prima tutti i processi
+DaWiki che lo utilizzano e conservare una copia di sicurezza.
+
+```bash
+cargo run --release --locked -- --rebuild-render-cache
+```
+
+Il comando applica le eventuali migrazioni pendenti come il normale
+avvio, poi rigenera esclusivamente le cache mancanti o di una versione
+diversa dalla corrente. Non carica template e non avvia il server.
+Legge una lista di ID e tratta un solo Markdown per volta; usa lo
+stesso renderer sanificato delle normali scritture. L'UPDATE riguarda
+solo HTML, TOC e render_version e verifica che il Markdown sia ancora
+quello preparato. Nessuna revisione, modifica dei timestamp editoriali,
+cambio dei metadati o consumo dei blocchi. Le singole scritture sono
+atomiche e ogni pagina aggiornata resta valida anche se il processo
+si interrompe. Ripetendo il comando si riparte dalle cache mancanti.
+
+La normale esecuzione non riscrive cache già valide; per verificarle
+e ricostruirle tutte, anche della versione corrente, usare esplicitamente:
+
+```bash
+cargo run --release --locked -- --rebuild-render-cache --force
+```
+
+Il risultato riporta versione, pagine selezionate, cache rigenerate,
+pagine saltate (variate/scomparse/già aggiornate), cache ancora
+mancanti/obsolete. Uscita non zero in caso di errore o cache mancanti
+al termine; in modalità force anche se sono state saltate pagine.
+Con il server fermo non sono attese pagine saltate.
+
+### Invalidazione quando cambia il renderer
+
+Quando una modifica del parser, sanitizer, TOC o relative dipendenze
+può cambiare HTML/TOC, incrementare `RENDER_VERSION` in
+`src/render_cache.rs` insieme alla modifica. Non è una versione
+editoriale né richiede una nuova migrazione SQL. La nuova versione
+di DaWiki ignora immediatamente le cache di versione diversa e usa
+il rendering dinamico sicuro. Prima di riavviare il server aggiornato
+è consigliato il comando di rigenerazione, usando il nuovo binario.
+Non far coesistere binari con diverse versioni del renderer sul DB.
+In futuro, un cambio delle regole sugli allegati che influisce sugli
+URL renderizzati seguirà lo stesso contratto.
+
+### Collaudo dello Step 4
+
+```bash
+cargo check --locked
+cargo test --locked
+# Fermare il server prima della rigenerazione.
+cargo run --release --locked -- --rebuild-render-cache
+cargo run --release --locked -- --rebuild-render-cache
+```
+
+Sul DB di prova con 25 pagine e una cache valida, attendersi 24
+rigenerate al primo comando, zero al secondo; nessuna mancante.
+Il comando non deve avviare il server.
+
+```bash
+sqlite3 wiki-pregenerated.db "SELECT count(*) AS pages, count(CASE WHEN render_version=1 THEN 1 END) AS cached FROM pages;"
+sqlite3 wiki-pregenerated.db "SELECT count(*) AS revisions FROM page_revisions;"
+sqlite3 wiki-pregenerated.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+```
+
+Poi riavviare DaWiki e verificare le guide pregenerate.
+La suite Rust aggiunge verifiche di selezione, idempotenza, force,
+protezione contro una modifica concorrente, conservazione editoriale,
+sanificazione e ripresa dopo errore.

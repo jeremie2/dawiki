@@ -38,13 +38,16 @@ pub struct SavePageResponse {
     pub redirect_url: String,
 }
 
-/// Data used to render a wiki page and its permissions.
+/// Only one representation of the current content is fetched: the source,
+/// or the complete rendering produced by the current renderer version.
 #[derive(sqlx::FromRow)]
-pub struct PageRow {
-    pub id: i64,
-    pub title: String,
-    pub markdown: String,
-    pub is_protected: i64,
+struct PageRow {
+    id: i64,
+    title: String,
+    markdown: Option<String>,
+    html: Option<String>,
+    toc_html: Option<String>,
+    is_protected: i64,
 }
 
 #[derive(Serialize)]
@@ -478,13 +481,34 @@ async fn view_page_by_path(
     show_source: bool,
 ) -> AppResult {
     let mut tx = state.database.begin().await?;
-    let page = sqlx::query_as::<_, PageRow>(
-        "SELECT id, title, markdown, is_protected FROM pages WHERE path = ?",
-    )
-    .bind(path)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))?;
+    let page = if show_source {
+        sqlx::query_as::<_, PageRow>(
+            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected
+             FROM pages WHERE path = ?",
+        )
+        .bind(path)
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        // Select only the usable representation in SQLite. A cache hit must
+        // not load Markdown into Rust; a miss must not load obsolete HTML.
+        sqlx::query_as::<_, PageRow>(
+            "SELECT id, title, is_protected,
+                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
+                     THEN NULL ELSE markdown END AS markdown,
+                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
+                     THEN html END AS html,
+                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
+                     THEN toc_html END AS toc_html
+             FROM pages WHERE path = ?",
+        )
+        .bind(RENDER_VERSION)
+        .bind(RENDER_VERSION)
+        .bind(RENDER_VERSION)
+        .bind(path)
+        .fetch_optional(&mut *tx)
+        .await?
+    };
 
     let Some(page) = page else {
         return Err(AppError::NotFound(format!(
@@ -493,7 +517,7 @@ async fn view_page_by_path(
         )));
     };
 
-    // Read text and metadata from the same SQLite snapshot.
+    // Read content and metadata from the same SQLite snapshot.
     let metadata = if show_source {
         None
     } else {
@@ -511,14 +535,25 @@ async fn view_page_by_path(
     };
     tx.commit().await?;
 
-    // Source view bypasses the parser: Tera escapes the original text.
-    let mut context = if show_source {
-        let mut context = page_view_context(path, &page.title, "", "");
-        context.insert("markdown", &page.markdown);
-        context
-    } else {
-        let rendered = render_markdown(&page.markdown)?;
-        page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
+    // Source view bypasses the parser; Tera escapes the original text.
+    // The persistent cache contains only server-generated, sanitized output.
+    // On a miss, use the same renderer as on save, outside the transaction.
+    let mut context = match (
+        show_source, page.markdown.as_deref(), page.html.as_deref(), page.toc_html.as_deref(),
+    ) {
+        (true, Some(markdown), None, None) => {
+            let mut context = page_view_context(path, &page.title, "", "");
+            context.insert("markdown", &markdown);
+            context
+        }
+        (false, None, Some(html), Some(toc_html)) => {
+            page_view_context(path, &page.title, html, toc_html)
+        }
+        (false, Some(markdown), None, None) => {
+            let rendered = render_markdown(markdown)?;
+            page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
+        }
+        _ => return Err(AppError::Internal("Stato del contenuto della pagina non valido.".into())),
     };
     if let (Some(metadata), Some(guide)) = (metadata, guide) {
         // Historical revisions retain their dedicated snapshot notice.
