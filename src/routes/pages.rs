@@ -13,6 +13,7 @@ use crate::routes::auth::{current_user, restore_form_token, UserRole};
 use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
+use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use crate::page_path::{normalize_page_path, page_title_from_path};
 use crate::{page_metadata::{self, MetadataInput}, revision_store};
 
@@ -37,13 +38,16 @@ pub struct SavePageResponse {
     pub redirect_url: String,
 }
 
-/// Data used to render a wiki page and its permissions.
+/// Only one representation of the current content is fetched: the source,
+/// or the complete rendering produced by the current renderer version.
 #[derive(sqlx::FromRow)]
-pub struct PageRow {
-    pub id: i64,
-    pub title: String,
-    pub markdown: String,
-    pub is_protected: i64,
+struct PageRow {
+    id: i64,
+    title: String,
+    markdown: Option<String>,
+    html: Option<String>,
+    toc_html: Option<String>,
+    is_protected: i64,
 }
 
 #[derive(Serialize)]
@@ -324,8 +328,11 @@ pub async fn restore_revision(
              WHERE page_id = ? AND revision_number = ?",
         ).bind(id).bind(number).fetch_one(&mut *tx).await?;
         let metadata = page_metadata::load_revision(&mut *tx, revision_id).await?;
+        // The authorized historical snapshot was read under the write guard.
+        // Prepare from that exact source, avoiding a second (unguarded) read.
+        let prepared = PreparedRender::new(&markdown)?;
         revision_store::update_snapshot(
-            &mut tx, id, Some(&title), &markdown, Some(&metadata), user.id, Some(comment),
+            &mut tx, id, Some(&title), &prepared, Some(&metadata), user.id, Some(comment),
         ).await?;
     } else {
         let row = sqlx::query_as::<_, (i64, i64, bool)>(
@@ -474,13 +481,34 @@ async fn view_page_by_path(
     show_source: bool,
 ) -> AppResult {
     let mut tx = state.database.begin().await?;
-    let page = sqlx::query_as::<_, PageRow>(
-        "SELECT id, title, markdown, is_protected FROM pages WHERE path = ?",
-    )
-    .bind(path)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))?;
+    let page = if show_source {
+        sqlx::query_as::<_, PageRow>(
+            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected
+             FROM pages WHERE path = ?",
+        )
+        .bind(path)
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        // Select only the usable representation in SQLite. A cache hit must
+        // not load Markdown into Rust; a miss must not load obsolete HTML.
+        sqlx::query_as::<_, PageRow>(
+            "SELECT id, title, is_protected,
+                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
+                     THEN NULL ELSE markdown END AS markdown,
+                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
+                     THEN html END AS html,
+                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
+                     THEN toc_html END AS toc_html
+             FROM pages WHERE path = ?",
+        )
+        .bind(RENDER_VERSION)
+        .bind(RENDER_VERSION)
+        .bind(RENDER_VERSION)
+        .bind(path)
+        .fetch_optional(&mut *tx)
+        .await?
+    };
 
     let Some(page) = page else {
         return Err(AppError::NotFound(format!(
@@ -489,7 +517,7 @@ async fn view_page_by_path(
         )));
     };
 
-    // Read text and metadata from the same SQLite snapshot.
+    // Read content and metadata from the same SQLite snapshot.
     let metadata = if show_source {
         None
     } else {
@@ -507,14 +535,25 @@ async fn view_page_by_path(
     };
     tx.commit().await?;
 
-    // Source view bypasses the parser: Tera escapes the original text.
-    let mut context = if show_source {
-        let mut context = page_view_context(path, &page.title, "", "");
-        context.insert("markdown", &page.markdown);
-        context
-    } else {
-        let rendered = render_markdown(&page.markdown)?;
-        page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
+    // Source view bypasses the parser; Tera escapes the original text.
+    // The persistent cache contains only server-generated, sanitized output.
+    // On a miss, use the same renderer as on save, outside the transaction.
+    let mut context = match (
+        show_source, page.markdown.as_deref(), page.html.as_deref(), page.toc_html.as_deref(),
+    ) {
+        (true, Some(markdown), None, None) => {
+            let mut context = page_view_context(path, &page.title, "", "");
+            context.insert("markdown", &markdown);
+            context
+        }
+        (false, None, Some(html), Some(toc_html)) => {
+            page_view_context(path, &page.title, html, toc_html)
+        }
+        (false, Some(markdown), None, None) => {
+            let rendered = render_markdown(markdown)?;
+            page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
+        }
+        _ => return Err(AppError::Internal("Stato del contenuto della pagina non valido.".into())),
     };
     if let (Some(metadata), Some(guide)) = (metadata, guide) {
         // Historical revisions retain their dedicated snapshot notice.
@@ -577,15 +616,20 @@ pub async fn create_page(
 
     let comment = normalize_revision_comment(&payload.comment)?;
     let title = page_title_from_path(&path);
+    let prepared = PreparedRender::new(&payload.markdown)?;
 
-    // The page and its first revision must be committed together.
+    // The page, its rendering and its first revision must be committed together.
     let mut tx = state.database.begin().await?;
     let result = sqlx::query(
-        "INSERT INTO pages (path, title, markdown) VALUES (?, ?, ?)",
+        "INSERT INTO pages (path, title, markdown, html, toc_html, render_version)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&path)
     .bind(&title)
-    .bind(&payload.markdown)
+    .bind(prepared.markdown())
+    .bind(prepared.html())
+    .bind(prepared.toc_html())
+    .bind(RENDER_VERSION)
     .execute(&mut *tx)
     .await;
 

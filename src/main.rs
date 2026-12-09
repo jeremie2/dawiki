@@ -5,6 +5,7 @@ mod html_sanitizer;
 mod markdown;
 mod page_metadata;
 mod page_path;
+mod render_cache;
 mod revision_store;
 mod routes;
 
@@ -22,6 +23,18 @@ const HOME_PAGE_PATH: &str = "Documentazione";
 
 #[tokio::main]
 async fn main() {
+    // Maintenance is an explicit CLI operation, never part of a page request.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rebuild = match args.as_slice() {
+        [] => None,
+        [command] if command == "--rebuild-render-cache" => Some(false),
+        [command, flag] if command == "--rebuild-render-cache" && flag == "--force" => Some(true),
+        _ => {
+            eprintln!("Uso: dawiki [--rebuild-render-cache [--force]]");
+            std::process::exit(2);
+        }
+    };
+
     dotenvy::dotenv().ok();
 
     let database_url = std::env::var("DATABASE_URL")
@@ -35,6 +48,29 @@ async fn main() {
         .run(&database)
         .await
         .expect("Errore durante l'esecuzione delle migrazioni");
+
+    if let Some(force) = rebuild {
+        match render_cache::rebuild(&database, force).await {
+            Ok(report) => {
+                println!("Versione del renderer: {}", render_cache::RENDER_VERSION);
+                println!("Pagine selezionate: {}", report.selected);
+                println!("Cache rigenerate: {}", report.updated);
+                println!("Pagine saltate (variate o già aggiornate): {}", report.skipped);
+                println!("Cache ancora mancanti/obsolete: {}", report.remaining);
+                database.close().await;
+                if report.remaining != 0 || (force && report.skipped != 0) {
+                    eprintln!("Rigenerazione incompleta. Arresta eventuali altri processi DaWiki e ripeti il comando.");
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("Rigenerazione interrotta: {error:?}. Le cache già aggiornate restano valide; ripeti il comando.");
+                database.close().await;
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     let tera = Tera::new("templates/**/*")
         .expect("Errore nel caricamento dei template");

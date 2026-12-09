@@ -2,6 +2,7 @@
 //! The caller must acquire the write guard before invoking these functions.
 
 use crate::page_metadata::{self, PageMetadata};
+use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 /// Recent distinct comments from this author, newest revision first.
@@ -51,7 +52,7 @@ pub async fn update_snapshot(
     tx: &mut Transaction<'_, Sqlite>,
     page_id: i64,
     title: Option<&str>,
-    markdown: &str,
+    prepared: &PreparedRender<'_>,
     metadata: Option<&PageMetadata>,
     author_id: i64,
     comment: Option<&str>,
@@ -63,6 +64,7 @@ pub async fn update_snapshot(
     .fetch_one(&mut **tx)
     .await?;
     let title = title.unwrap_or(&old_title);
+    let markdown = prepared.markdown();
     let metadata_changed = match metadata {
         Some(value) => &page_metadata::load_current(&mut **tx, page_id).await? != value,
         None => false,
@@ -72,9 +74,16 @@ pub async fn update_snapshot(
         return Ok(false);
     }
 
-    sqlx::query("UPDATE pages SET title = ?, markdown = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+    // Publish the canonical source and its rendering in the same statement.
+    sqlx::query(
+        "UPDATE pages SET title = ?, markdown = ?, html = ?, toc_html = ?,
+         render_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    )
         .bind(title)
         .bind(markdown)
+        .bind(prepared.html())
+        .bind(prepared.toc_html())
+        .bind(RENDER_VERSION)
         .bind(page_id)
         .execute(&mut **tx)
         .await?;
