@@ -1,4 +1,6 @@
 mod app_state;
+#[allow(dead_code)] // Attachment routes and reference integration come in later steps.
+mod attachments;
 mod edit_locks;
 mod error;
 mod html_sanitizer;
