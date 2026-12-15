@@ -1,6 +1,6 @@
 //! Private, opaque file storage. No HTTP uploads or database mutations here.
-//! In later steps callers must validate image contents before storing and
-//! commit metadata only after a successful durable write.
+//! The publication service validates image contents before storing and
+//! commits metadata only after a successful durable write.
 use rand_core::{OsRng, RngCore};
 use std::{
     fs::{self, File, OpenOptions},
@@ -117,11 +117,20 @@ impl MediaStorage {
         Ok(self.root.join(key))
     }
 
+    pub(crate) fn max_upload_bytes(&self) -> u64 {
+        self.max_upload_bytes
+    }
+
+    /// Remove only a newly written, unpublished blob after a definite rollback.
+    /// This is deliberately not the public trash or permanent-deletion workflow.
+    pub(crate) fn discard_unpublished(&self, key: &str) -> io::Result<()> {
+        fs::remove_file(self.path_for(key)?)
+    }
+
     /// Write a new immutable blob, never replacing an existing path.
     /// Must be called off the async executor's worker threads.
     /// A crash before metadata commit can leave an orphan; no file is made
     /// public by this method. Do not remove a file after an uncertain SQL commit.
-    #[allow(dead_code)] // Not called by the application before validated upload.
     pub fn store(&self, data: &[u8]) -> io::Result<String> {
         if data.is_empty() || data.len() as u64 > self.max_upload_bytes {
             return Err(invalid("Dimensione del file non consentita"));

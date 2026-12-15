@@ -1,6 +1,8 @@
 mod app_state;
 #[allow(dead_code)] // Attachment routes and reference integration come in later steps.
 mod attachments;
+#[allow(dead_code)] // Publication is exercised by tests until the upload UI is connected.
+mod attachment_publication;
 mod edit_locks;
 mod error;
 mod html_sanitizer;

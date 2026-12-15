@@ -1,9 +1,11 @@
-# Allegati — modello dati e storage (Step 2 e 3A)
+# Allegati — modello dati, storage e pubblicazione (Step 2, 3A e 3B)
 
 Branch `feature/attachments`. Decisioni concordate il 15 dicembre 2026.
 Lo Step 2 ha aggiunto schema, query di base e test. Lo Step 3A (vedi in fondo)
-introduce lo storage e la lettura HTTP pubblica, ma non ancora upload,
-modifiche del renderer, cestino operativo o interfaccia.
+introduce lo storage e la lettura HTTP pubblica. Lo Step 3B aggiunge
+la validazione e la pubblicazione transazionale, inclusa la sovrascrittura
+conservativa. Non sono ancora presenti route HTTP di upload, modifiche del
+renderer, le funzioni esplicite del cestino o l'interfaccia.
 
 ## Identità, proprietà e utilizzo
 
@@ -115,9 +117,8 @@ popolati automaticamente.
   SQLite non sono transazioni filesystem.
 - Lo Step 3A definisce limiti, formati MIME iniziali, nomenclatura, directory
   configurabile e comportamento di lettura quando i file mancano.
-  Resta da implementare la validazione completa del contenuto prima
-  della pubblicazione nello Step 3B. I vincoli SQL non sostituiscono
-  tali validazioni. Lo Step 3A non introduce dipendenze in Cargo.
+  Lo Step 3B valida le immagini prima di pubblicarle e aggiunge la
+  dipendenza image. I vincoli SQL non sostituiscono tali validazioni.
 
 ## Collaudo dello Step 2
 
@@ -192,7 +193,8 @@ tenta di rimuovere il nuovo file parziale. Un arresto improvviso può
 lasciare un file orfano: non è pubblicato finché non è registrato nel DB.
 Le future operazioni di pubblicazione e recupero degli orfani devono
 gestire questo caso; non si deve eliminare un file dopo un commit SQL
-di esito incerto. Nessuna route chiama ora la primitiva di scrittura.
+di esito incerto. Nessuna route chiama ora la primitiva di scrittura; la usa il
+servizio di pubblicazione introdotto nello Step 3B.
 
 Il GET `/~media/{id}/{file_name}` cerca ID e nome esatti in SQLite,
 legge solo la chiave attiva, verifica che il file sia regolare (non
@@ -211,13 +213,12 @@ Proposte adottate come impostazioni iniziali: estensioni PNG, JPG/JPEG, GIF
 e WebP (anche maiuscole); nome ASCII di massimo 255 byte, composto da
 lettere, numeri, punti, trattini e underscore, senza punto iniziale.
 SVG escluso. Il controllo della firma non è una validazione completa
-del file. Prima di esporre un upload HTTP nello Step 3B serviranno
-un decoder di immagini con limiti di risorse, la verifica del contenuto,
-metadati derivati dal contenuto effettivo, autenticazione e controlli
-server-side, e la pubblicazione transazionale del file validato. Anche
-le dipendenze del decoder saranno valutate in quello step.
-Non è stato modificato Cargo.toml, Cargo.lock o lo schema.
-Lo Step 3A non aggiunge una funzione di caricamento utilizzabile dagli utenti.
+del file. Lo Step 3B aggiunge il decoder con limiti, la verifica del contenuto,
+metadati derivati dal contenuto effettivo, controllo dei permessi e la
+pubblicazione transazionale del file validato. Prima di esporre l'upload
+HTTP serviranno inoltre autenticazione di sessione, CSRF, limiti multipart
+e controlli di frequenza/quota. Lo Step 3A non aveva modificato Cargo.toml,
+Cargo.lock o lo schema.
 
 ### Collaudo dello Step 3A
 
@@ -241,3 +242,133 @@ di pubblicazione (non è una procedura da usare nel wiki reale).
 Non serve eseguire una nuova migrazione. All'avvio del server normale
 si verifica la creazione della directory configurata e il normale
 funzionamento del sito.
+
+
+## Step 3B — Validazione e pubblicazione
+
+Il modulo `src/attachment_publication.rs` introduce il servizio interno
+`publish`, ancora **non collegato a una route HTTP**. Non modifica
+la cache HTML, il Markdown, le revisioni o gli utilizzi correnti.
+
+### Validazione
+
+Aggiunta a Cargo la crate Rust `image` 0.25.10 con sole feature
+`png`, `jpeg`, `gif`, `webp` (default features disabilitate).
+Usiamo un decoder esistente, non una verifica basata soltanto su magic bytes.
+
+- Nome valido secondo la stessa politica del resolver HTTP.
+- Dimensione compressa non nulla ed entro `ATTACHMENTS_MAX_BYTES`
+  (predefinito 10 MiB).
+- Il formato individuato, l'estensione e la firma devono concordare.
+  Sono rifiutati anche i comuni casi di terminatore mancante o di dati
+  appesi dopo il terminatore (per WebP si verifica la lunghezza RIFF).
+- Decodifica dei pixel per PNG statico, JPEG, GIF e WebP, anche animati
+  per GIF/WebP. APNG è per ora escluso; SVG e altri formati restano esclusi.
+- Massimo 8192 pixel per lato e 16 777 216 pixel complessivi per immagine.
+  Per animazioni, massimo 120 fotogrammi e 67 108 864 pixel cumulativi
+  del canvas; non si accumulano in memoria tutti i fotogrammi.
+- Limite di allocazione del decoder 256 MiB per operazione e al massimo
+  due operazioni di validazione/scrittura in parallelo. Il limite di
+  allocazione di `image` è best effort per alcuni codec, non una garanzia
+  assoluta di memoria o CPU. Il lavoro bloccante si svolge fuori dai worker
+  asincroni, mantenendo il permesso del semaforo anche se il chiamante
+  interrompe l'attesa.
+- Si conserva il file originale validato (nessuna ricompressione, nessuna
+  perdita di qualità). Non si tratta di un antivirus né di una rimozione
+  completa di metadati o di una garanzia che ogni byte sia significativo
+  per il decoder. Mantenere anche le protezioni della route di lettura.
+
+La route di upload futura dovrà limitare il corpo *prima* di raccogliere
+i dati in memoria, autenticare e proteggere da CSRF, e prevedere limiti
+di frequenza/quota; il semaforo non è un limite globale alla memoria di
+richieste in attesa. I formati/limiti sono scelte iniziali prudenziali,
+da rivedere alla luce delle immagini effettive del wiki.
+
+### Autorizzazione e conferma
+
+Il chiamante deve passare l'ID dell'utente realmente autenticato, non
+un ID fornito dal form. Il servizio verifica il ruolo attuale in SQLite
+e i permessi sulla pagina proprietaria, prima del lavoro costoso e poi
+nuovamente all'interno della transazione di scrittura. Utenti comuni
+possono pubblicare su pagine non protette; staff/admin anche su
+pagine protette. La futura sospensione/blocco degli account dovrà
+essere integrata anche in questo servizio.
+
+Il servizio accetta uno stato atteso:
+- `ExpectedAttachment::Empty`: nuovo nome o identità senza file attivo.
+  Se un'immagine attiva è comparsa in seguito, ritorna un conflitto.
+- `ExpectedAttachment::Replace { attachment_id, active_storage_key }`:
+  sostituzione esplicitamente confermata per l'identità e il contenuto
+  che l'utente aveva consultato. Il servizio confronta entrambi con lo
+  stato effettivo. Una conferma obsoleta ritorna un conflitto, senza
+  sovrascrivere una modifica intervenuta nel frattempo.
+
+La futura interfaccia mostrerà le pagine utilizzatrici prima della
+conferma. Il token di conferma deve essere associato a questa specifica
+identità/chiave (non basta un booleano `overwrite=true`); non usare mai
+un token ricevuto dal client come percorso fisico. Il gestore HTTP
+dovrà distinguere un conflitto (409) da un errore interno.
+
+### Pubblicazione conservativa e coerenza
+
+1. Controllare formato, dimensione e permessi; verificare lo stato
+   atteso prima di spendere risorse.
+2. Decodificare; scrivere una nuova chiave fisica confermata da
+   `store`, che non modifica mai un file preesistente.
+3. Acquisire una transazione SQLite `BEGIN IMMEDIATE`, serializzando
+   le scritture concorrenti; ricontrollare permessi e stato atteso.
+4. Creare un'identità solo se non esiste ancora, altrimenti riutilizzare
+   quella esistente.
+5. Aggiornare i metadati attivi e, se presente un file precedente,
+   inserirne chiave, tipo, dimensione, autore e data originali nel
+   cestino insieme all'autore e alla data di cestinazione. La vecchia
+   chiave viene liberata dalla riga attiva prima di inserirla nel cestino
+   (vincoli dello Step 2).
+6. Commit. L'URL rimane identico. Le richieste successive alla
+   pubblicazione leggono il nuovo file; richieste già in corso possono
+   ancora terminare con il vecchio contenuto.
+
+Se un errore si verifica prima del commit, si tenta di rimuovere soltanto
+la nuova chiave dopo un rollback confermato (oppure se la transazione
+non è mai iniziata). Se commit/rollback hanno esito incerto, la richiesta
+viene cancellata o il processo si arresta, non si cancella il nuovo file:
+potrebbe essere necessario riconciliare gli orfani. Questo comportamento
+privilegia la conservazione dei file. Un audit/ripristino offline degli
+orfani e la cancellazione definitiva verranno progettati separatamente;
+la primitiva `discard_unpublished` non è una funzione di cancellazione
+degli allegati. Per evitare gare con upload in corso, qualunque futuro
+audit con rimozione dovrà essere effettuato a server fermo. Lo storage
+e il DB devono essere salvati congiuntamente.
+
+Nessuna nuova migrazione. Non sono ancora implementate la cestinazione
+volontaria, il ripristino o l'eliminazione definitiva in questo servizio.
+
+### Collaudo dello Step 3B
+
+Eseguire una prima volta Cargo **senza** `--locked` per risolvere la
+nuova dipendenza e generare il lockfile, quindi tornare ai comandi
+consueti:
+
+```bash
+cargo check
+git diff --stat Cargo.lock
+cargo tree -p image
+cargo test --locked
+cargo build --locked
+# Server normale fermo
+python3 tests/media_http.py
+python3 tests/attachment_migrations.py
+```
+
+Conservare e committare il Cargo.lock generato, insieme al Cargo.toml,
+dopo il collaudo. Il pacchetto di modifiche non include un Cargo.lock
+generato a mano.
+
+I nuovi test Rust verificano i quattro formati, i GIF/WebP animati,
+il rifiuto di APNG, file falsi/troncati, estensioni, limiti, permessi,
+pubblicazione, conservazione dell'originale e dei suoi metadati
+nel cestino, URL invariato, riutilizzo di identità inattiva, riferimenti
+invariati, rollback con errore SQL forzato e conferme concorrenti.
+I test usano database SQLite e storage temporanei, separati dal DB
+di lavoro. Non è stato aggiunto nessun endpoint per caricare immagini
+dal browser, quindi l'interfaccia rimane invariata.
