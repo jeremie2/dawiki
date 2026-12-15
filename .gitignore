@@ -4,3 +4,4 @@
 *.db-journal
 *.db-wal
 __pycache__/
+/attachments-data/

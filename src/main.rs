@@ -5,6 +5,7 @@ mod edit_locks;
 mod error;
 mod html_sanitizer;
 mod markdown;
+mod media_storage;
 mod page_metadata;
 mod page_path;
 mod render_cache;
@@ -77,6 +78,9 @@ async fn main() {
     let tera = Tera::new("templates/**/*")
         .expect("Errore nel caricamento dei template");
 
+    let media_storage = media_storage::MediaStorage::from_env()
+        .expect("Impossibile inizializzare lo storage degli allegati");
+
     let state = Arc::new(AppState { database, tera });
 
     let static_files = ServeDir::new("static");
@@ -101,6 +105,8 @@ async fn main() {
         .route("/ModificheRecenti", get(routes::pages::view_recent_changes))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
+        .route("/~media/{id}/{file_name}",
+            get(routes::media::serve).layer(axum::Extension(media_storage)))
         .route("/{*path}", get(routes::pages::view_page))
         .nest_service("/static", static_files)
         .with_state(state);
