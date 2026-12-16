@@ -54,6 +54,9 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
     const file = byId("image-file");
     const upload = byId("image-upload");
     const hint = byId("image-upload-hint");
+    const replacementPanel = byId("image-replacement");
+    const replacementConfirm = byId("image-replacement-confirm");
+    const replacementCancel = byId("image-replacement-cancel");
     const warning = hint?.textContent || "";
     const endpoint = list
         ? "/~allegati/" + editorForm.dataset.pagePath.split("/").map(encodeURIComponent).join("/") + "?format=json"
@@ -61,6 +64,11 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
 
     let start = 0, end = 0, generation = 0;
     let loading = false, uploading = false, csrf = null, maxBytes = 0;
+    let pending = null;
+    function clearReplacement() {
+        pending = null;
+        if (replacementPanel) replacementPanel.hidden = true;
+    }
 
     function editable() {
         return !markdownInput.readOnly && !toolbar.disabled && !saving;
@@ -69,13 +77,15 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
         status.textContent = message;
     }
     function controls() {
-        insert.disabled = uploading;
+        insert.disabled = uploading || Boolean(pending);
         cancel.disabled = uploading;
         if (list) {
             list.disabled = loading || uploading || list.options.length <= 1;
             refresh.disabled = loading || uploading;
             file.disabled = loading || uploading || !csrf;
-            upload.disabled = loading || uploading || !csrf;
+            upload.disabled = loading || uploading || !csrf || Boolean(pending);
+            replacementConfirm.disabled = uploading || loading || !csrf || !pending;
+            replacementCancel.disabled = uploading;
         }
     }
     function option(url, label) {
@@ -88,20 +98,9 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
         list.replaceChildren(option("", label));
     }
 
-    async function readJson(response) {
-        const type = response.headers.get("content-type") || "";
-        if (!type.includes("application/json")) {
-            throw new Error(response.status === 401
-                ? "Sessione scaduta. Accedi nuovamente."
-                : "Risposta inattesa dal server (HTTP " + response.status + ").");
-        }
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || "Errore HTTP " + response.status);
-        return data;
-    }
-
     async function loadList() {
         if (!endpoint || uploading) return;
+        clearReplacement();
         const requestGeneration = ++generation;
         loading = true;
         csrf = null;
@@ -111,7 +110,7 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
         note("");
         try {
             const response = await fetch(endpoint, { cache: "no-store", signal: AbortSignal.timeout(10000) });
-            const data = await readJson(response);
+            const data = await readAttachmentJson(response);
             if (!dialog.open || requestGeneration !== generation) return;
             if (!Array.isArray(data.attachments)) throw new Error("Elenco allegati non valido.");
             clearList(data.attachments.length ? "Scegli un allegato…" : "Nessun allegato presente");
@@ -170,6 +169,7 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
     });
     dialog.addEventListener("close", () => {
         generation++;
+        clearReplacement();
         loading = false;
         controls();
     });
@@ -182,7 +182,7 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
         src.addEventListener("input", () => {
             list.value = [...list.options].some(item => item.value === src.value) ? src.value : "";
         });
-        upload.addEventListener("click", async () => {
+        async function sendUpload(confirmation = null) {
             if (uploading || loading || !csrf) return;
             if (!editable()) {
                 note("Il blocco di modifica non è attivo. Chiudi la finestra e riacquisiscilo.");
@@ -197,41 +197,71 @@ function buildEditorImageMarkup({ src, alt, format, width, align, shadow }) {
                 note("Il file è vuoto o supera la dimensione massima consentita.");
                 return;
             }
+            clearReplacement();
             uploading = true;
             controls();
             note("Caricamento in corso…");
             try {
                 const body = new FormData();
                 body.append("csrf", csrf); // The server checks this before reading file bytes.
+                if (confirmation) body.append("confirmation", confirmation);
                 body.append("file", selected);
                 const response = await fetch(endpoint, {
                     method: "POST", body, signal: AbortSignal.timeout(120000)
                 });
-                const data = await readJson(response);
+                const data = await readAttachmentJson(response);
                 if (typeof data.url !== "string" || typeof data.file_name !== "string") {
                     throw new Error("Risposta di caricamento non valida.");
                 }
                 if (list.options.length === 1) clearList("Scegli un allegato…");
-                if (![...list.options].some(item => item.value === data.url)) {
-                    list.append(option(data.url, data.file_name));
-                }
+                const label = typeof data.size_label === "string"
+                    ? data.file_name + " (" + data.size_label + ")" : data.file_name;
+                const existing = [...list.options].find(item => item.value === data.url);
+                if (existing) existing.textContent = label;
+                else list.append(option(data.url, label));
                 list.value = data.url;
                 src.value = data.url;
                 file.value = "";
-                note(editable()
-                    ? "Immagine caricata. Premi Inserisci per aggiungerla al testo."
-                    : "Immagine caricata. Riacquisisci il blocco prima di inserirla nel testo.");
+                const result = data.replaced ? "Immagine sostituita. Originale conservato nel cestino." : "Immagine caricata.";
+                note(result + (editable()
+                    ? " Premi Inserisci per aggiungerla al testo."
+                    : " Riacquisisci il blocco prima di inserirla nel testo."));
             } catch (error) {
-                note(error.message + " Controlla l'elenco prima di riprovare.");
+                if (error.replacement && error.replacement.file_name === selected.name && editable()) {
+                    try {
+                        showAttachmentReplacement(replacementPanel, error.replacement);
+                        pending = { selected, token: error.replacement.token };
+                        note(error.message);
+                    } catch (invalid) {
+                        note(invalid.message);
+                    }
+                } else {
+                    note(error.message + " Controlla l'elenco prima di riprovare.");
+                }
             } finally {
                 uploading = false;
                 controls();
             }
+        }
+        upload.addEventListener("click", () => { if (!pending) return sendUpload(); });
+        replacementConfirm.addEventListener("click", () => {
+            if (!pending || pending.selected !== file.files[0]) {
+                clearReplacement();
+                controls();
+                return;
+            }
+            return sendUpload(pending.token);
         });
+        replacementCancel.addEventListener("click", () => {
+            clearReplacement();
+            note("Sostituzione annullata.");
+            controls();
+        });
+        file.addEventListener("change", () => { clearReplacement(); note(""); controls(); });
     }
 
     insert.addEventListener("click", () => {
-        if (uploading) return;
+        if (uploading || pending) return;
         if (!editable()) {
             note("Il blocco di modifica non è attivo. Chiudi la finestra e riacquisiscilo.");
             return;

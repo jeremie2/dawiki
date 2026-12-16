@@ -616,3 +616,16 @@ button {
         box-shadow: 0 4px 12px rgba(0, 0, 0, .25);
     }
 }
+
+/* Confirmation of a shared image replacement, on the service page and in
+   the editor dialog. Inherit the active theme's text and surface colors. */
+.attachment-replacement {
+    margin: 12px 0;
+    padding: 12px 14px;
+    border: 1px solid #c68238;
+    border-radius: 6px;
+}
+.attachment-replacement[hidden] { display: none; }
+.attachment-replacement p { margin: 0 0 8px; }
+.attachment-replacement .attachment-usage { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+.attachment-replacement .attachment-usage:empty { display: none; }

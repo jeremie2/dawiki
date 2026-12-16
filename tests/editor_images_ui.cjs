@@ -21,13 +21,14 @@ function harness(mode) {
             focus() {},
             replaceChildren(...children) { this.options = children; this.value = ""; },
             append(child) { this.options.push(child); },
+            querySelector(selector) { return element(id + selector); },
             click() { return this.handlers.click?.(); },
             change() { this.handlers.change?.(); },
         });
         return ids.get(id);
     }
     const edit = mode === "edit";
-    const absent = new Set(edit ? [] : ["image-attachment", "image-refresh", "image-file", "image-upload", "image-upload-hint"]);
+    const absent = new Set(edit ? [] : ["image-attachment", "image-refresh", "image-file", "image-upload", "image-upload-hint", "image-replacement", "image-replacement-confirm", "image-replacement-cancel"]);
     const textarea = {
         value: "Prima dopo", selectionStart: 6, selectionEnd: 10, readOnly: false,
         focus(){}, setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
@@ -38,7 +39,7 @@ function harness(mode) {
     }
     const document = {
         getElementById(id) { return absent.has(id) ? null : element(id); },
-        createElement(tag) { return {tag, value: "", textContent: ""}; }
+        createElement(tag) { return {tag, value: "", textContent: "", children: [], append(child) { this.children.push(child); }}; }
     };
     const context = vm.createContext({
         document, URL, AbortSignal, FormData: FakeFormData, marked,
@@ -55,6 +56,7 @@ function harness(mode) {
         },
     });
     vm.runInContext(read("static/js/custom_tags.js"), context);
+    vm.runInContext(read("static/js/attachment_confirmation.js"), context);
     vm.runInContext(source, context);
     function reply(request, data, status=200) {
         request.resolve({
@@ -133,6 +135,52 @@ function harness(mode) {
     assert.match(writes[0], /width="400"/);
     assert.ok(textarea.value.startsWith("Prima \n\n<div"));
     assert.equal(editor.previewUpdates.length, 1);
+
+    // A duplicate must never overwrite on the first click. The user sees the
+    // affected pages and can cancel, or explicitly confirm using the same File.
+    const duplicate = harness("edit");
+    duplicate.open();
+    await duplicate.reply(duplicate.requests[0], initialData);
+    const chosen = {name: "prova.png", size: 1024};
+    duplicate.el("image-file").files = [chosen];
+    const conflict = {
+        code: "replacement_required", message: "Conferma la sostituzione.",
+        replacement: {file_name: chosen.name, token: "a".repeat(64), used_by: [
+            {path:"Hardware/Unità", url:"/Hardware/Unit%C3%A0", this_page:true},
+            {path:"AltraGuida", url:"/AltraGuida", this_page:false}
+        ]}
+    };
+    let attempt = duplicate.el("image-upload").click();
+    await duplicate.reply(duplicate.requests[1], conflict, 409);
+    await attempt;
+    assert.equal(duplicate.el("image-replacement").hidden, false);
+    assert.equal(duplicate.el("image-upload").disabled, true);
+    assert.equal(duplicate.el("image-insert").disabled, true);
+    assert.equal(duplicate.el("image-replacement[data-replacement-pages]").options.length, 2);
+    duplicate.el("image-replacement-cancel").click();
+    assert.equal(duplicate.el("image-replacement").hidden, true);
+    assert.equal(duplicate.requests.length, 2);
+    attempt = duplicate.el("image-upload").click();
+    await duplicate.reply(duplicate.requests[2], conflict, 409);
+    await attempt;
+    attempt = duplicate.el("image-replacement-confirm").click();
+    assert.deepEqual(duplicate.requests[3].settings.body.entries, [
+        ["csrf", "token"], ["confirmation", "a".repeat(64)], ["file", chosen]
+    ]);
+    const changed = {...conflict, replacement: {...conflict.replacement, token: "b".repeat(64), used_by: []}};
+    await duplicate.reply(duplicate.requests[3], changed, 409);
+    await attempt;
+    assert.equal(duplicate.el("image-replacement").hidden, false);
+    assert.match(duplicate.el("image-replacement[data-replacement-usage]").textContent, /Nessun riferimento/);
+    assert.equal(duplicate.requests.length, 4); // no automatic retry
+    attempt = duplicate.el("image-replacement-confirm").click();
+    assert.equal(duplicate.requests[4].settings.body.entries[1][1], "b".repeat(64));
+    await duplicate.reply(duplicate.requests[4], {url: local, file_name: chosen.name, replaced: true}, 201);
+    await attempt;
+    assert.equal(duplicate.el("image-replacement").hidden, true);
+    assert.equal(duplicate.el("image-src").value, local);
+    assert.match(duplicate.el("image-status").textContent, /cestino/);
+    assert.equal(duplicate.textarea.value, "Prima dopo");
 
     // A lost editor lease must not insert anything, even from an open modal.
     editor.open();

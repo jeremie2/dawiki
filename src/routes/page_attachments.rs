@@ -1,6 +1,6 @@
-//! Page attachments: public list and authenticated, bounded first upload.
+//! Page attachments: public list and authenticated, bounded upload and replacement.
 //! The editor shares these routes via the explicit JSON format.
-//! Replacement is intentionally not exposed until dependency tracking is wired.
+//! An overwrite requires a fresh confirmation of the active file and its usage.
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use axum::{
@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    auth::{attachment_form_token, current_user, CurrentUser},
+    auth::{attachment_confirmation_scope, attachment_form_token, current_user, CurrentUser},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult},
 };
 
@@ -55,9 +55,23 @@ struct UsagePage {
     this_page: bool,
 }
 
+#[derive(Serialize)]
+struct Replacement {
+    file_name: String,
+    token: String,
+    used_by: Vec<UsagePage>,
+}
+
+fn usage_page(owner_id: i64, page_id: i64, path: String) -> UsagePage {
+    let mut url = url::Url::parse("http://localhost/").expect("constant URL");
+    url.set_path(&format!("/{path}"));
+    UsagePage { path, url: url.path().to_owned(), this_page: page_id == owner_id }
+}
+
 #[derive(Deserialize)]
 pub struct AttachmentsQuery {
     uploaded: Option<u8>,
+    replaced: Option<u8>,
     format: Option<String>,
 }
 
@@ -103,8 +117,10 @@ async fn render_list(
     path: &str,
     headers: &HeaderMap,
     notice: bool,
+    replaced: bool,
     json_format: bool,
     problem: Option<(StatusCode, &'static str)>,
+    replacement: Option<Replacement>,
 ) -> AppResult {
     let page = owner(state, path).await?;
     let user = current_user(state, headers).await?;
@@ -117,13 +133,7 @@ async fn render_list(
     for (attachment_id, page_id, using_path) in
         attachments::verified_owned_usage(&mut *tx, page.id, RENDER_VERSION).await?
     {
-        let mut url = url::Url::parse("http://localhost/").expect("constant URL");
-        url.set_path(&format!("/{using_path}"));
-        usage.entry(attachment_id).or_default().push(UsagePage {
-            path: using_path,
-            url: url.path().to_owned(),
-            this_page: page_id == page.id,
-        });
+        usage.entry(attachment_id).or_default().push(usage_page(page.id, page_id, using_path));
     }
     tx.commit().await?;
     // Never expose storage keys or inactive/trash files through template data.
@@ -171,6 +181,12 @@ async fn render_list(
     context.insert("reference_index_complete", &reference_index_complete);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
     context.insert("uploaded", &notice);
+    context.insert("replaced", &replaced);
+    if can_upload {
+        if let Some(replacement) = replacement {
+            context.insert("replacement", &replacement);
+        }
+    }
     if let Some(csrf) = csrf {
         context.insert("attachment_csrf", &csrf);
     }
@@ -193,7 +209,7 @@ pub async fn show(
 ) -> AppResult {
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
     render_list(&state, &storage, &path, &headers, query.uploaded == Some(1),
-        query.format.as_deref() == Some("json"), None).await
+        query.replaced == Some(1), query.format.as_deref() == Some("json"), None, None).await
 }
 
 type FormProblem = (StatusCode, &'static str);
@@ -218,14 +234,14 @@ fn multipart_problem(error: MultipartError) -> FormProblem {
     }
 }
 
-/// Read exactly csrf, then file, with the token checked BEFORE file bytes are
+/// Read exactly csrf, optional confirmation, then file; CSRF is checked BEFORE file bytes are
 /// collected. The native HTML form sends the fields in this order.
 /// Ignore the client-supplied MIME type; publication validates the actual image.
 async fn read_form(
     mut multipart: Multipart,
     expected_token: &str,
     limit: usize,
-) -> Result<(String, Vec<u8>), FormProblem> {
+) -> Result<(String, Vec<u8>, Option<String>), FormProblem> {
     {
         let mut field = multipart.next_field().await.map_err(multipart_problem)?.ok_or_else(malformed)?;
         if field.name() != Some("csrf") || field.file_name().is_some() {
@@ -243,8 +259,24 @@ async fn read_form(
         }
     }
 
-    let (name, data) = {
+    let (name, data, confirmation) = {
         let mut field = multipart.next_field().await.map_err(multipart_problem)?.ok_or_else(malformed)?;
+        let confirmation = if field.name() == Some("confirmation") {
+            if field.file_name().is_some() { return Err(malformed()); }
+            let mut token = Vec::new();
+            while let Some(chunk) = field.chunk().await.map_err(multipart_problem)? {
+                if chunk.len() > 64 - token.len() { return Err(malformed()); }
+                token.extend_from_slice(&chunk);
+            }
+            if token.len() != 64 || !token.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)) {
+                return Err(malformed());
+            }
+            drop(field);
+            field = multipart.next_field().await.map_err(multipart_problem)?.ok_or_else(malformed)?;
+            Some(String::from_utf8(token).expect("ASCII token"))
+        } else {
+            None
+        };
         if field.name() != Some("file") {
             return Err(malformed());
         }
@@ -262,7 +294,7 @@ async fn read_form(
         if data.is_empty() {
             return Err((StatusCode::BAD_REQUEST, "Il file è vuoto."));
         }
-        (name, data)
+        (name, data, confirmation)
     };
 
     // Do not publish if the request contains additional files, duplicate fields
@@ -270,7 +302,7 @@ async fn read_form(
     if multipart.next_field().await.map_err(multipart_problem)?.is_some() {
         return Err(malformed());
     }
-    Ok((name, data))
+    Ok((name, data, confirmation))
 }
 
 fn publication_problem(error: PublishError) -> FormProblem {
@@ -281,7 +313,8 @@ fn publication_problem(error: PublishError) -> FormProblem {
         PublishError::UploadSize => too_large(),
         PublishError::PageNotFound => (StatusCode::NOT_FOUND, "La pagina non esiste più."),
         PublishError::Forbidden => (StatusCode::FORBIDDEN, "Non hai i permessi per caricare allegati su questa pagina."),
-        PublishError::Conflict => (StatusCode::CONFLICT, "Esiste già un allegato attivo con questo nome. Scegli un altro nome."),
+        PublishError::Conflict => (StatusCode::CONFLICT, "L'allegato è cambiato. Controlla l'elenco prima di riprovare."),
+        PublishError::ReferenceIndexIncomplete => (StatusCode::CONFLICT, "Impossibile sostituire l'immagine: l'indice dei riferimenti non è completo. Occorre rigenerare la cache delle pagine."),
         PublishError::CommitUncertain(ref error) => {
             eprintln!("Esito pubblicazione allegato incerto: {error}");
             (StatusCode::INTERNAL_SERVER_ERROR, "Esito del caricamento incerto. Controlla l'elenco prima di riprovare.")
@@ -307,7 +340,7 @@ async fn upload_problem(
         let (status, message) = problem;
         return Ok(no_store((status, Json(serde_json::json!({ "message": message }))).into_response()));
     }
-    render_list(state, storage, path, headers, false, false, Some(problem)).await
+    render_list(state, storage, path, headers, false, false, false, Some(problem), None).await
 }
 
 pub async fn upload(
@@ -338,7 +371,7 @@ pub async fn upload(
     let form = tokio::time::timeout(
         FORM_TIMEOUT, read_form(multipart, &expected_token, storage.max_upload_bytes() as usize),
     ).await;
-    let (name, data) = match form {
+    let (name, data, confirmation) = match form {
         Ok(Ok(value)) => value,
         Ok(Err(problem)) => return upload_problem(&state, &storage, &path, &headers, json_format, problem).await,
         Err(_) => return upload_problem(&state, &storage, &path, &headers, json_format,
@@ -354,14 +387,59 @@ pub async fn upload(
         return Ok(no_store((StatusCode::FORBIDDEN, "Sessione non valida.").into_response()));
     }
 
+    let session_scope = attachment_confirmation_scope(&headers, page.id)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let was_confirmed = confirmation.is_some();
+    let upload_size_label = size_label(data.len() as u64);
+    let expected = match confirmation {
+        Some(token) => ExpectedAttachment::Confirmed { token, session_scope: session_scope.clone() },
+        None => ExpectedAttachment::Empty,
+    };
     match attachment_publication::publish(
-        &state.database, &storage, page.id, user.id, &name, ExpectedAttachment::Empty, data,
+        &state.database, &storage, page.id, user.id, &name, expected, data,
     ).await {
         Ok(published) if json_format => Ok(no_store((StatusCode::CREATED, Json(serde_json::json!({
             "url": format!("/~media/{}/{}", published.id, published.file_name),
             "file_name": published.file_name,
+            "replaced": published.replaced,
+            "size_label": upload_size_label,
         }))).into_response())),
-        Ok(_) => Ok(no_store(Redirect::to(&format!("{}?uploaded=1", service_url(&path))).into_response())),
+        Ok(published) => {
+            let notice = if published.replaced { "replaced=1" } else { "uploaded=1" };
+            Ok(no_store(Redirect::to(&format!("{}?{notice}", service_url(&path))).into_response()))
+        }
+        Err(PublishError::Conflict) => {
+            // A stale confirmation also reaches this branch. Never reuse it:
+            // provide a fresh snapshot and require another deliberate action.
+            match attachment_publication::replacement_preview(
+                &state.database, page.id, user.id, &name, &session_scope,
+            ).await {
+                Ok(preview) => {
+                    let replacement = Replacement {
+                        file_name: name,
+                        token: preview.token,
+                        used_by: preview.used_by.into_iter()
+                            .map(|(id, path)| usage_page(page.id, id, path)).collect(),
+                    };
+                    let message = if was_confirmed {
+                        "La conferma non è più valida. Controlla i dati aggiornati e conferma nuovamente la sostituzione."
+                    } else {
+                        "Esiste già un allegato attivo con questo nome. Conferma la sostituzione dopo aver controllato gli utilizzi."
+                    };
+                    if json_format {
+                        return Ok(no_store((StatusCode::CONFLICT, Json(serde_json::json!({
+                            "code": "replacement_required",
+                            "message": message,
+                            "replacement": replacement,
+                        }))).into_response()));
+                    }
+                    render_list(&state, &storage, &path, &headers, false, false, false,
+                        Some((StatusCode::CONFLICT, message)), Some(replacement)).await
+                }
+                Err(error) => upload_problem(&state, &storage, &path, &headers, json_format,
+                    publication_problem(error)).await,
+            }
+        }
         Err(error) => {
             let problem = publication_problem(error);
             upload_problem(&state, &storage, &path, &headers, json_format, problem).await

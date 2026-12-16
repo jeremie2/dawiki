@@ -17,3 +17,67 @@ document.querySelectorAll("[data-copy-url]").forEach((button) => {
         }
     });
 });
+
+// Keep the selected file on the ordinary page when JavaScript is available.
+// The HTML conflict response also supports explicit confirmation without JS.
+(() => {
+    const form = document.getElementById("attachment-upload-form");
+    if (!form || form.querySelector('[name="confirmation"]')) return;
+    if (typeof readAttachmentJson !== "function") return;
+    const file = document.getElementById("attachment-file");
+    const submit = document.getElementById("attachment-submit");
+    const panel = document.getElementById("attachment-replacement");
+    const cancel = document.getElementById("attachment-replacement-cancel");
+    const status = document.getElementById("attachment-upload-status");
+    let pending = null, busy = false;
+
+    function clear() {
+        pending = null;
+        panel.hidden = true;
+        submit.textContent = "Carica";
+    }
+    file.addEventListener("change", () => { clear(); status.textContent = ""; });
+    cancel.addEventListener("click", event => {
+        event.preventDefault();
+        if (!busy) { clear(); status.textContent = "Sostituzione annullata."; file.focus(); }
+    });
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (busy) return;
+        const selected = file.files[0];
+        if (!selected) return;
+        if (pending && pending.selected !== selected) clear();
+        const body = new FormData();
+        body.append("csrf", form.elements.csrf.value);
+        if (pending) body.append("confirmation", pending.token);
+        body.append("file", selected);
+        clear();
+        busy = true;
+        file.disabled = submit.disabled = true;
+        status.textContent = "Caricamento in corso…";
+        try {
+            const response = await fetch(form.action + "?format=json", {
+                method: "POST", body, signal: AbortSignal.timeout(120000)
+            });
+            const data = await readAttachmentJson(response);
+            window.location.assign(form.action + (data.replaced ? "?replaced=1" : "?uploaded=1"));
+        } catch (error) {
+            if (error.replacement && error.replacement.file_name === selected.name) {
+                try {
+                    showAttachmentReplacement(panel, error.replacement);
+                    pending = { selected, token: error.replacement.token };
+                    submit.textContent = "Sostituisci";
+                } catch (invalid) {
+                    status.textContent = invalid.message;
+                    return;
+                }
+                status.textContent = error.message;
+            } else {
+                status.textContent = error.message + " Controlla l'elenco prima di riprovare.";
+            }
+        } finally {
+            busy = false;
+            file.disabled = submit.disabled = false;
+        }
+    });
+})();

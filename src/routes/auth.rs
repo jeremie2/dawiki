@@ -159,6 +159,12 @@ pub fn attachment_form_token(headers: &HeaderMap, page_id: i64) -> Option<String
     session_token(headers).map(|token| token_hash(&format!("attachments:{page_id}:{token}")))
 }
 
+/// Private scope for replacement fingerprints; unlike CSRF tokens, never
+/// returned to the browser. Domain separation from other session derivatives.
+pub fn attachment_confirmation_scope(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("attachment-confirmation:{page_id}:{token}")))
+}
+
 /// Resolves the session cookie into an identity and its current role.
 ///
 /// Returns `Ok(None)` when no valid session exists.

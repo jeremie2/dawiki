@@ -665,3 +665,52 @@ manualmente un allegato usato nella pagina proprietaria e in un'altra
 guida, quindi togliere il riferimento in una delle due e controllare la
 lista. La sostituzione di un file omonimo è ancora disabilitata fino allo
 Step 4C2.
+
+## Step 4C2 — Sostituzione conservativa con conferma (16 dicembre 2026)
+
+Caricare un'immagine con il nome esatto di un allegato già attivo non
+pubblica immediatamente il nuovo file. La pagina Allegati e la finestra
+immagini dell'editor mostrano il nome in conflitto e tutte le pagine
+correnti che utilizzano il suo URL (compresa la proprietaria, se lo usa).
+Si può annullare oppure premere esplicitamente «Sostituisci». Con
+JavaScript il file locale rimane selezionato. Senza JavaScript il
+form HTML di conferma richiede di selezionare di nuovo il file omonimo.
+
+La conferma riguarda la versione attiva e la lista esatta delle pagine
+interessate, è legata alla sessione e all'identità della pagina
+proprietaria, e non espone chiavi fisiche. Il POST multipart accetta
+`csrf`, un eventuale campo `confirmation` e poi `file`. Se manca la
+conferma o nel frattempo cambia la versione attiva o la lista degli
+utilizzi, il server restituisce 409 e una nuova richiesta di conferma
+(se l'allegato è ancora attivo). Non avvengono sostituzioni automatiche.
+L'indice deve essere completo: se necessario rigenerare la cache.
+
+La pubblicazione verifica nuovamente permessi, completezza e
+conferma nella transazione SQLite di scrittura, dopo aver validato e
+preparato il nuovo file. Conserva ID, URL e riferimenti, sposta i
+metadati del vecchio blob in `attachment_trash` e registra una revisione
+di tipo attachment («Sostituito allegato: nome»). Il vecchio blob non
+viene modificato. La nuova immagine è visibile allo stesso URL senza
+modificare il Markdown; anche le guide che la condividono la vedono.
+Non viene creata una nuova revisione sulle altre guide. Non viene
+alterata la bozza aperta nell'editor. Il cestino è già alimentato ma la
+relativa interfaccia di gestione/ripristino arriverà in uno step successivo.
+Nessuna nuova migrazione, dipendenza o versione del renderer.
+
+### Collaudo
+
+```bash
+cargo check --locked
+cargo test --locked
+node tests/editor_images_ui.cjs
+node tests/attachment_list_ui.cjs
+cargo build --locked
+# A server normale fermo:
+python3 tests/attachments_http.py
+```
+
+Provare un nome duplicato prima annullando, poi confermando dalla pagina
+Allegati e dall'editor. Verificare che l'immagine condivisa cambi in
+entrambe le guide, che il suo URL non cambi e che la revisione compaia
+nello storico della proprietaria e nelle modifiche recenti. I test
+automatici usano database e archivi temporanei isolati.

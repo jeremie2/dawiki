@@ -20,6 +20,7 @@
     <script src="/static/js/editor_metadata.js" defer></script>
     <script src="/static/js/edit_lock.js" defer></script>
     <script src="/static/js/editor_n_buttons.js" defer></script>
+    <script src="/static/js/attachment_confirmation.js" defer></script>
     <script src="/static/js/editor_images.js" defer></script>
 {% endblock head %}
 
@@ -106,6 +107,16 @@
         <div class="editor-image-row">
             <input id="image-file" type="file" accept=".png,.jpg,.jpeg,.gif,.webp" aria-label="Nuova immagine" disabled>
             <button type="button" class="diff-submit" id="image-upload" disabled>Carica</button>
+        </div>
+        <div id="image-replacement" class="attachment-replacement" hidden>
+            <p><strong>Sostituire <span data-replacement-name></span>?</strong></p>
+            <p>Il nuovo file verrà mostrato in tutte le pagine che usano questo URL. L'originale sarà spostato nel cestino.</p>
+            <p data-replacement-usage></p>
+            <ul data-replacement-pages class="attachment-usage"></ul>
+            <div class="editor-image-actions">
+                <button type="button" class="diff-submit" id="image-replacement-cancel">Annulla sostituzione</button>
+                <button type="button" class="diff-submit" id="image-replacement-confirm">Sostituisci</button>
+            </div>
         </div>
         <p id="image-upload-hint" class="editor-image-hint">Il file caricato viene salvato subito tra gli allegati, anche se annulli la modifica della pagina.</p>
     </section>

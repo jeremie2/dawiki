@@ -10,6 +10,7 @@
 {% endblock breadcrumb %}
 
 {% block head %}
+    <script src="/static/js/attachment_confirmation.js" defer></script>
     <script src="/static/js/attachment_list.js" defer></script>
 {% endblock head %}
 
@@ -17,6 +18,7 @@
 <article class="wiki-content attachments-page">
     <p><a href="{{ page_url }}">Torna alla pagina</a></p>
 
+    {% if replaced %}<p class="attachment-message attachment-success" role="status">Immagine sostituita. Il file originale è stato conservato nel cestino.</p>{% endif %}
     {% if uploaded %}<p class="attachment-message attachment-success" role="status">Immagine caricata.</p>{% endif %}
     {% if upload_error %}<p class="attachment-message attachment-error" role="alert">{{ upload_error }}</p>{% endif %}
 
@@ -24,12 +26,26 @@
         <section class="attachment-upload" aria-labelledby="upload-heading">
             <h2 id="upload-heading">Carica un'immagine</h2>
             <p id="attachment-file-help" class="attachment-hint">png, jpeg, gif o webp massimo {{ max_upload_label }} per file. Utilizzare lettere senza accenti, numeri, punti, trattini e underscore nel nome.</p>
-            <form method="post" action="{{ attachments_url }}" enctype="multipart/form-data">
+            <form id="attachment-upload-form" method="post" action="{{ attachments_url }}" enctype="multipart/form-data">
                 <input type="hidden" name="csrf" value="{{ attachment_csrf }}">
+                {% if replacement %}<input type="hidden" name="confirmation" value="{{ replacement.token }}">{% endif %}
+                <div id="attachment-replacement" class="attachment-replacement" {% if not replacement %}hidden{% endif %}>
+                    <p><strong>Sostituire <span data-replacement-name>{% if replacement %}{{ replacement.file_name }}{% endif %}</span>?</strong></p>
+                    <p>Il nuovo file verrà mostrato in tutte le pagine che usano questo URL. L'originale sarà spostato nel cestino.</p>
+                    <p data-replacement-usage>{% if replacement %}{% if replacement.used_by | length > 0 %}Pagine interessate:{% else %}Nessun riferimento locale rilevato.{% endif %}{% endif %}</p>
+                    <ul data-replacement-pages class="attachment-usage">
+                        {% if replacement %}{% for usage in replacement.used_by %}
+                            <li><a href="{{ usage.url }}" target="_blank" rel="noopener">{{ usage.path }}</a>{% if usage.this_page %} (questa pagina){% endif %}</li>
+                        {% endfor %}{% endif %}
+                    </ul>
+                    {% if replacement %}<p>Seleziona nuovamente il file <strong>{{ replacement.file_name }}</strong> per confermare.</p>{% endif %}
+                    <a href="{{ attachments_url }}" id="attachment-replacement-cancel">Annulla sostituzione</a>
+                </div>
                 <div class="attachment-upload-controls">
                     <input type="file" id="attachment-file" name="file" accept=".png,.jpg,.jpeg,.gif,.webp" required aria-label="Seleziona un’immagine" aria-describedby="attachment-file-help">
-                    <button class="diff-submit" type="submit">Carica</button>
+                    <button id="attachment-submit" class="diff-submit" type="submit">{% if replacement %}Sostituisci{% else %}Carica{% endif %}</button>
                 </div>
+                <p id="attachment-upload-status" class="attachment-hint" role="status" aria-live="polite"></p>
             </form>
         </section>
     {% elif not authenticated %}

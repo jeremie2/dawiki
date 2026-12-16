@@ -7,11 +7,13 @@ use image::{
     AnimationDecoder, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
     codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
 };
+use sha2::{Digest, Sha256};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::sync::Semaphore;
 
 use crate::{
-    attachments::Attachment,
+    attachments::{self, Attachment},
+    render_cache::RENDER_VERSION,
     media_storage::{self, MediaStorage},
     revision_store,
 };
@@ -36,6 +38,7 @@ pub enum PublishError {
     PageNotFound,
     Forbidden,
     Conflict,
+    ReferenceIndexIncomplete,
     Storage(io::Error),
     Database(sqlx::Error),
     Worker(tokio::task::JoinError),
@@ -55,9 +58,14 @@ impl From<sqlx::Error> for PublishError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpectedAttachment {
     Empty,
+    #[cfg(test)]
     Replace {
         attachment_id: i64,
         active_storage_key: String,
+    },
+    Confirmed {
+        token: String,
+        session_scope: String,
     },
 }
 
@@ -237,15 +245,67 @@ async fn find_owned(
     ).bind(page_id).bind(file_name).fetch_optional(connection).await?)
 }
 
-fn check_expected(
+/// A preview is an optimistic-concurrency snapshot, never a storage locator.
+pub struct ReplacementPreview {
+    pub token: String,
+    pub used_by: Vec<(i64, String)>,
+}
+
+async fn preview_on(
+    connection: &mut SqliteConnection,
+    current: &Attachment,
+    session_scope: &str,
+) -> Result<ReplacementPreview, PublishError> {
+    let key = current.active_storage_key.as_ref().ok_or(PublishError::Conflict)?;
+    if !attachments::reference_index_complete(connection, RENDER_VERSION).await? {
+        return Err(PublishError::ReferenceIndexIncomplete);
+    }
+    let used_by = attachments::pages_using(connection, current.id, &current.file_name).await?;
+    // The fingerprint binds the owner, active immutable blob, exact sorted set
+    // of referring page IDs/paths and a private session-specific scope.
+    // JSON makes tuple boundaries unambiguous. Neither secret is sent to the
+    // browser. This is a concurrency guard, not a substitute for authorization.
+    let bytes = serde_json::to_vec(&(
+        "dawiki-replacement-v1", current.owner_page_id, current.id,
+        &current.file_name, &used_by, key, session_scope,
+    )).expect("serializable replacement snapshot");
+    let token = format!("{:x}", Sha256::digest(bytes));
+    Ok(ReplacementPreview { token, used_by })
+}
+
+/// Capture a consistent read snapshot for the confirmation dialog.
+pub async fn replacement_preview(
+    database: &SqlitePool,
+    page_id: i64,
+    actor_id: i64,
+    file_name: &str,
+    session_scope: &str,
+) -> Result<ReplacementPreview, PublishError> {
+    let mut tx = database.begin().await?;
+    check_permission(&mut tx, page_id, actor_id).await?;
+    let current = find_owned(&mut tx, page_id, file_name).await?
+        .ok_or(PublishError::Conflict)?;
+    let preview = preview_on(&mut tx, &current, session_scope).await?;
+    tx.commit().await?;
+    Ok(preview)
+}
+
+async fn check_expected(
+    connection: &mut SqliteConnection,
     current: Option<&Attachment>,
     expected: &ExpectedAttachment,
 ) -> Result<(), PublishError> {
     match expected {
         ExpectedAttachment::Empty if current.and_then(|a| a.active_storage_key.as_ref()).is_none() => Ok(()),
+        #[cfg(test)]
         ExpectedAttachment::Replace { attachment_id, active_storage_key }
             if current.is_some_and(|a| a.id == *attachment_id
                 && a.active_storage_key.as_ref() == Some(active_storage_key)) => Ok(()),
+        ExpectedAttachment::Confirmed { token, session_scope } => {
+            let current = current.ok_or(PublishError::Conflict)?;
+            let preview = preview_on(connection, current, session_scope).await?;
+            if preview.token == *token { Ok(()) } else { Err(PublishError::Conflict) }
+        }
         _ => Err(PublishError::Conflict),
     }
 }
@@ -261,7 +321,7 @@ async fn write_metadata(
     // Serialization is provided by BEGIN IMMEDIATE in publish().
     check_permission(&mut **tx, page_id, actor_id).await?;
     let current = find_owned(&mut **tx, page_id, file_name).await?;
-    check_expected(current.as_ref(), expected)?;
+    check_expected(&mut **tx, current.as_ref(), expected).await?;
     let id = match &current {
         Some(attachment) => attachment.id,
         None => sqlx::query_scalar::<_, i64>(
@@ -336,10 +396,11 @@ pub async fn publish(
 
     // Reject unauthorized and already-stale requests before expensive work.
     {
-        let mut connection = database.acquire().await?;
-        check_permission(&mut connection, page_id, actor_id).await?;
-        let current = find_owned(&mut connection, page_id, file_name).await?;
-        check_expected(current.as_ref(), &expected)?;
+        let mut tx = database.begin().await?;
+        check_permission(&mut tx, page_id, actor_id).await?;
+        let current = find_owned(&mut tx, page_id, file_name).await?;
+        check_expected(&mut tx, current.as_ref(), &expected).await?;
+        tx.commit().await?;
     }
 
     let permit = VALIDATION_SLOTS.acquire().await.expect("validation semaphore is never closed");
@@ -563,6 +624,56 @@ mod tests {
         let admin = publish(&db, &storage, 2, 3, "other.png", ExpectedAttachment::Empty, data).await.unwrap();
         assert_eq!(active(&db, staff.id).await.active_uploaded_by, Some(2));
         assert_eq!(active(&db, admin.id).await.active_uploaded_by, Some(3));
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn confirmed_replacement_requires_current_usage_and_active_blob() {
+        let temp = TestDirectory::new();
+        let (db, storage) = fixture(&temp).await;
+        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
+        assert!(matches!(replacement_preview(&db, 1, 1, "x.png", "session-a").await,
+            Err(PublishError::ReferenceIndexIncomplete)));
+        sqlx::query("UPDATE pages SET render_version=?,html='',toc_html=''")
+            .bind(RENDER_VERSION).execute(&db).await.unwrap();
+        let preview = replacement_preview(&db, 1, 1, "x.png", "session-a").await.unwrap();
+        assert!(preview.used_by.is_empty());
+        let confirmed = |token: &str, scope: &str| ExpectedAttachment::Confirmed {
+            token: token.to_owned(), session_scope: scope.to_owned(),
+        };
+        assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
+            confirmed(&preview.token, "session-b"), png(2)).await, Err(PublishError::Conflict)));
+
+        // A newly referring guide must force a fresh confirmation.
+        sqlx::query("INSERT INTO attachment_references(page_id,attachment_id,file_name) VALUES(3,?,'x.png')")
+            .bind(first.id).execute(&db).await.unwrap();
+        assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
+            confirmed(&preview.token, "session-a"), png(2)).await, Err(PublishError::Conflict)));
+        let current = replacement_preview(&db, 1, 1, "x.png", "session-a").await.unwrap();
+        assert_ne!(current.token, preview.token);
+        assert_eq!(current.used_by, vec![(3, "Other".to_string())]);
+
+        // Verify the guard in the metadata write transaction itself, not just
+        // the cheap precheck. Model a change during decoding/staging.
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        sqlx::query("DELETE FROM attachment_references WHERE page_id=3").execute(&mut *tx).await.unwrap();
+        let prepared = PreparedFile { key: "f".repeat(64), media_type: "image/png", size: 100 };
+        assert!(matches!(write_metadata(&mut tx, 1, 1, "x.png",
+            &confirmed(&current.token, "session-a"), &prepared).await, Err(PublishError::Conflict)));
+        tx.rollback().await.unwrap();
+
+        assert!(trash(&db, first.id).await.is_empty());
+        assert_eq!(blob_count(&temp), 1);
+        let second = publish(&db, &storage, 1, 1, "x.png",
+            confirmed(&current.token, "session-a"), png(2)).await.unwrap();
+        assert_eq!(second.id, first.id);
+        assert!(second.replaced);
+        assert_eq!(public_bytes(&db, &storage, second.id, "x.png").await, png(2));
+        assert_eq!(trash(&db, first.id).await[0].storage_key, first.storage_key);
+        assert_eq!(blob_count(&temp), 2);
+        assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
+            confirmed(&current.token, "session-a"), png(3)).await, Err(PublishError::Conflict)));
+        assert_eq!(blob_count(&temp), 2);
         db.close().await;
     }
 

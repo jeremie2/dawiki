@@ -76,8 +76,11 @@ def multipart(parts):
     return bytes(body), {"Content-Type": f"multipart/form-data; boundary={boundary}"}
 
 
-def upload(path, session, csrf, name, data, extra=False, reverse=False):
-    parts = [("csrf", None, csrf.encode()), ("file", name, data)]
+def upload(path, session, csrf, name, data, extra=False, reverse=False, confirmation=None):
+    parts = [("csrf", None, csrf.encode())]
+    if confirmation is not None:
+        parts.append(("confirmation", None, confirmation.encode()))
+    parts.append(("file", name, data))
     if extra:
         parts.append(("file", "other.png", data))
     if reverse:
@@ -160,7 +163,9 @@ def case(db, storage):
     visitor = text(expect(request(LIST), 200))
     assert url in visitor and 'type="file"' not in visitor and key not in visitor
     assert expect(request(url), 200)[2] == first
-    expect(upload(LIST, RAW_USER, token, "picture.png", second), 409)
+    incomplete = expect(upload(LIST, RAW_USER, token, "picture.png", second), 409)
+    assert "indice dei riferimenti non è completo" in text(incomplete)
+    assert 'name="confirmation"' not in text(incomplete)
     assert expect(request(url), 200)[2] == first
     assert db.execute("SELECT COUNT(*) FROM attachment_trash").fetchone() == (0,)
     assert len(list(storage.iterdir())) == 1
@@ -270,6 +275,24 @@ def case(db, storage):
     assert 'href="/GuideCondivisa"' in html and "(questa pagina)" in html
     assert "Nessun riferimento locale rilevato." in html  # the unused picture.png
 
+    # Conflict shows all affected pages in the JSON (editor and enhanced
+    # service page) and in the native HTML form without writing anything.
+    def preview(name="editor.png", session=RAW_USER, csrf=token, data=first):
+        conflict = api(upload(api_path, session, csrf, name, data), 409)
+        assert conflict["code"] == "replacement_required"
+        return conflict["replacement"]
+
+    snapshot = preview()
+    assert snapshot["file_name"] == "editor.png"
+    assert {(u["path"], u["this_page"]) for u in snapshot["used_by"]} == usage()
+    original_key = db.execute("SELECT active_storage_key FROM attachments WHERE id=?", (editor_id,)).fetchone()[0]
+    assert original_key not in json.dumps(snapshot)
+    native = text(expect(upload(LIST, RAW_USER, token, "editor.png", first), 409))
+    assert re.search(r'name="confirmation" value="' + snapshot["token"] + '"', native)
+    assert "Pagine interessate:" in native and "Sostituisci" in native
+    assert "GuideCondivisa" in native and original_key not in native
+    assert db.execute("SELECT COUNT(*) FROM attachment_trash").fetchone() == (0,)
+
     # Change current source, not historical snapshots; then restore revision 1.
     edit = text(expect(request("/~modifica" + guide, session=RAW_USER), 200))
     csrf = re.search(r'data-csrf="([a-f0-9]{64})"', edit).group(1)
@@ -280,6 +303,11 @@ def case(db, storage):
     expect(request("/~modifica" + guide, "POST", json.dumps(guard), headers, RAW_USER), 200)
     assert usage() == {(PAGE[1:], True)}
     assert db.execute("SELECT count(*) FROM attachment_references WHERE page_id=?", (guide_id,)).fetchone() == (0,)
+    stale = api(upload(api_path, RAW_USER, token, "editor.png", first,
+        confirmation=snapshot["token"]), 409)["replacement"]
+    assert stale["token"] != snapshot["token"]
+    assert [u["path"] for u in stale["used_by"]] == [PAGE[1:]]
+    assert expect(request(editor_url), 200)[2] == second
 
     restore_path = "/~ripristina/1" + guide
     restore = text(expect(request(restore_path, session=RAW_USER), 200))
@@ -291,6 +319,64 @@ def case(db, storage):
     assert db.execute("SELECT count(*) FROM attachment_references WHERE page_id=?", (guide_id,)).fetchone() == (2,)
     assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     print("PASS: verified usage list, incomplete index notice, create/edit/restore, deduplication and missing links")
+
+    # A token from a different session, a different file or an obsolete
+    # index is not sufficient. None of these attempts creates trash/revisions.
+    current = preview()
+    assert current["token"] != stale["token"]
+    staff_owner_csrf = csrf_for(LIST, RAW_STAFF)
+    mismatch = api(upload(api_path, RAW_STAFF, staff_owner_csrf, "editor.png", first,
+        confirmation=current["token"]), 409)
+    assert mismatch["replacement"]["token"] != current["token"]
+    other = api(upload(api_path, RAW_USER, token, "picture.png", second,
+        confirmation=current["token"]), 409)
+    assert other["replacement"]["file_name"] == "picture.png" and other["replacement"]["used_by"] == []
+    expect(upload(api_path, RAW_USER, token, "new.png", second,
+        confirmation=current["token"]), 409)
+    expect(upload(api_path, RAW_USER, token, "editor.png", first, confirmation="bad"), 400)
+    db.execute("UPDATE pages SET render_version=1 WHERE id=4")
+    db.commit()
+    assert "indice dei riferimenti non è completo" in api(upload(api_path, RAW_USER, token, "editor.png", first,
+        confirmation=current["token"]), 409)["message"]
+    db.execute("UPDATE pages SET render_version=2 WHERE id=4")
+    db.commit()
+    expect(upload(api_path, RAW_USER, token, "editor.png", b"invalid image",
+        confirmation=current["token"]), 400)
+    assert db.execute("SELECT COUNT(*) FROM attachment_trash").fetchone() == (0,)
+    assert db.execute("SELECT COUNT(*) FROM page_revisions WHERE page_id=1").fetchone() == (4,)
+
+    # Confirm the current snapshot. Identical URL, new public bytes, old
+    # physical blob kept, references and page text unchanged.
+    replaced = api(upload(api_path, RAW_USER, token, "editor.png", first,
+        confirmation=current["token"]), 201)
+    assert replaced["url"] == editor_url and replaced["replaced"] is True
+    assert expect(request(editor_url), 200)[2] == first
+    assert (storage / original_key).read_bytes() == second
+    assert db.execute("SELECT storage_key,trashed_by FROM attachment_trash WHERE attachment_id=?",
+        (editor_id,)).fetchall() == [(original_key, 1)]
+    assert usage() == {(PAGE[1:], True), (guide[1:], False)}
+    assert db.execute("SELECT markdown FROM pages WHERE id=1").fetchone() == (markdown,)
+    assert db.execute("""SELECT revision_number,comment,revision_kind FROM page_revisions
+        WHERE page_id=1 ORDER BY revision_number DESC LIMIT 1""").fetchone() == (
+        5, "Sostituito allegato: editor.png", "attachment")
+    # Replay cannot overwrite again, even if the affected guides are identical.
+    new_snapshot = api(upload(api_path, RAW_USER, token, "editor.png", second,
+        confirmation=current["token"]), 409)["replacement"]
+    assert new_snapshot["token"] != current["token"]
+    assert db.execute("SELECT COUNT(*) FROM attachment_trash").fetchone() == (1,)
+    assert expect(request(editor_url), 200)[2] == first
+
+    # Native HTML explicit confirmation follows PRG and reports success.
+    native_result = expect(upload(LIST, RAW_USER, token, "editor.png", second,
+        confirmation=new_snapshot["token"]), 303)
+    assert native_result[1]["Location"] == LIST + "?replaced=1"
+    assert "Immagine sostituita" in text(expect(request(native_result[1]["Location"], session=RAW_USER), 200))
+    assert expect(request(editor_url), 200)[2] == second
+    assert db.execute("SELECT COUNT(*) FROM attachment_trash").fetchone() == (2,)
+    assert usage() == {(PAGE[1:], True), (guide[1:], False)}
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("PASS: shared replacement confirmation, stale usage/file/session rejection, complete index, stable URL, trash and revision")
 
 
 def main():

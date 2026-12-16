@@ -462,14 +462,26 @@
     margin-bottom: 14px;
     border-bottom: 1px solid #777;
 }
+/* Keep both attachment rows on the same two-column grid. Their buttons
+   have the same width, even though their labels have different lengths. */
 .editor-image-row {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 10rem;
     gap: 8px;
-    align-items: center;
+    align-items: stretch;
 }
-.editor-image-row > :first-child { flex: 1 1 240px; }
-.editor-image-row button { flex: none; }
+.editor-image-row > * {
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    margin: 0;
+}
+@media (max-width: 440px) {
+    .editor-image-row { grid-template-columns: minmax(0, 1fr); }
+}
+.editor-image-dialog .attachment-replacement a {
+    color: var(--panel-link);
+}
 .editor-image-fields { display: grid; gap: 6px; }
 .editor-image-fields > label:not(:first-child) { margin-top: 6px; }
 .editor-image-settings {
@@ -507,6 +519,10 @@
         border-color: #888;
     }
     .editor-image-dialog input::placeholder { color: #666; }
+    .editor-image-dialog .attachment-replacement a {
+        color: #000;
+        text-decoration-color: #ec8314;
+    }
     .editor-image-dialog .diff-submit,
     .editor-image-dialog input[type=file]::file-selector-button {
         background: #f6f5f5;
