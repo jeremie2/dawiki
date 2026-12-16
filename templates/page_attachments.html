@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Allegati: {{ title }} - DaWiki{% endblock title %}
+{% block page_title %}Allegati: {{ title }}{% endblock page_title %}
+
+{% block breadcrumb %}
+    {% for item in breadcrumb %}
+        <a href="{{ item.href }}">{{ item.label }}</a> /
+    {% endfor %}
+    <span aria-current="page">Allegati</span>
+{% endblock breadcrumb %}
+
+{% block head %}
+    <script src="/static/js/attachment_list.js" defer></script>
+{% endblock head %}
+
+{% block content %}
+<article class="wiki-content attachments-page">
+    <p><a href="{{ page_url }}">Torna alla pagina</a></p>
+
+    {% if uploaded %}<p class="attachment-message attachment-success" role="status">Immagine caricata.</p>{% endif %}
+    {% if upload_error %}<p class="attachment-message attachment-error" role="alert">{{ upload_error }}</p>{% endif %}
+
+    {% if can_upload %}
+        <section class="attachment-upload" aria-labelledby="upload-heading">
+            <h2 id="upload-heading">Carica un'immagine</h2>
+            <p id="attachment-file-help" class="attachment-hint">png, jpeg, gif o webp massimo {{ max_upload_label }} per file. Utilizzare lettere senza accenti, numeri, punti, trattini e underscore nel nome.</p>
+            <form method="post" action="{{ attachments_url }}" enctype="multipart/form-data">
+                <input type="hidden" name="csrf" value="{{ attachment_csrf }}">
+                <div class="attachment-upload-controls">
+                    <input type="file" id="attachment-file" name="file" accept=".png,.jpg,.jpeg,.gif,.webp" required aria-label="Seleziona un’immagine" aria-describedby="attachment-file-help">
+                    <button class="diff-submit" type="submit">Carica</button>
+                </div>
+            </form>
+        </section>
+    {% elif not authenticated %}
+        <p class="attachment-access"><a href="/~login">Accedi</a> per caricare immagini.</p>
+    {% else %}
+        <p class="attachment-access">Non hai i permessi per caricare allegati su questa pagina.</p>
+    {% endif %}
+
+    <section aria-labelledby="attachment-list-heading">
+        <h2 id="attachment-list-heading">Immagini allegate</h2>
+        {% if attachments | length == 0 %}
+            <p>Nessun allegato presente.</p>
+        {% else %}
+            <p class="attachment-hint">Usa l'URL dell'immagine nel tag HTML <code>img</code> (attributo <code>src</code>) o nella sintassi Markdown per le immagini.</p>
+            <ul class="attachment-list">
+            {% for file in attachments %}
+                <li class="attachment-item">
+                    <a class="attachment-preview" href="{{ file.url }}">
+                        <img src="{{ file.url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
+                    </a>
+                    <div class="attachment-info">
+                        <a class="attachment-name" href="{{ file.url }}">{{ file.file_name }}</a>
+                        <p class="attachment-hint">{{ file.size_label }} · <time data-relative-date datetime="{{ file.uploaded_at | replace(from=" ", to="T") }}Z" title="{{ file.uploaded_at }} (UTC)">{{ file.uploaded_at }} (UTC)</time></p>
+                    </div>
+                    <div class="attachment-details">
+                        <label for="attachment-url-{{ loop.index }}">URL dell'immagine</label>
+                        <div class="attachment-url-controls">
+                            <input id="attachment-url-{{ loop.index }}" type="text" value="{{ file.url }}" readonly spellcheck="false">
+                            <button type="button" class="diff-submit attachment-copy" data-copy-url="attachment-url-{{ loop.index }}" hidden>Copia URL</button>
+                        </div>
+                        <span class="attachment-copy-result" role="status"></span>
+                    </div>
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+</article>
+{% endblock content %}

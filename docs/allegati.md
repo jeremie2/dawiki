@@ -1,11 +1,13 @@
-# Allegati — modello dati, storage e pubblicazione (Step 2, 3A e 3B)
+# Allegati — modello dati, storage, pubblicazione e vista (Step 2, 3A, 3B e 4A)
 
 Branch `feature/attachments`. Decisioni concordate il 15 dicembre 2026.
 Lo Step 2 ha aggiunto schema, query di base e test. Lo Step 3A (vedi in fondo)
 introduce lo storage e la lettura HTTP pubblica. Lo Step 3B aggiunge
 la validazione e la pubblicazione transazionale, inclusa la sovrascrittura
-conservativa. Non sono ancora presenti route HTTP di upload, modifiche del
-renderer, le funzioni esplicite del cestino o l'interfaccia.
+conservativa. Lo Step 4A collega il caricamento di nuovi file alla
+vista di servizio pubblica. L'inserimento automatico nell'editor,
+il tracciamento dei riferimenti, la conferma di sovrascrittura e le
+funzioni esplicite del cestino restano negli step successivi.
 
 ## Identità, proprietà e utilizzo
 
@@ -163,11 +165,11 @@ Variabili facoltative in `.env` (non sostituire il file locale con
 
 ```dotenv
 ATTACHMENTS_DIR=attachments-data/wiki-attachments
-ATTACHMENTS_MAX_BYTES=10485760
+ATTACHMENTS_MAX_BYTES=2097152
 ```
 
 In assenza delle variabili, la directory è `attachments-data` e la
-dimensione massima di caricamento è 10 MiB. Il limite configurabile è
+dimensione massima di caricamento è 2 MiB. Il limite configurabile è
 espresso in byte, da 1 byte a 64 MiB inclusi; la lettura ha
 un proprio tetto assoluto di 64 MiB, affinché abbassare il limite di
 caricamento non nasconda immagini già pubblicate. La directory è creata
@@ -193,8 +195,8 @@ tenta di rimuovere il nuovo file parziale. Un arresto improvviso può
 lasciare un file orfano: non è pubblicato finché non è registrato nel DB.
 Le future operazioni di pubblicazione e recupero degli orfani devono
 gestire questo caso; non si deve eliminare un file dopo un commit SQL
-di esito incerto. Nessuna route chiama ora la primitiva di scrittura; la usa il
-servizio di pubblicazione introdotto nello Step 3B.
+di esito incerto. La primitiva di scrittura è chiamata dal servizio di pubblicazione
+introdotto nello Step 3B, ora collegato al caricamento HTTP nello Step 4A.
 
 Il GET `/~media/{id}/{file_name}` cerca ID e nome esatti in SQLite,
 legge solo la chiave attiva, verifica che il file sia regolare (non
@@ -215,9 +217,9 @@ lettere, numeri, punti, trattini e underscore, senza punto iniziale.
 SVG escluso. Il controllo della firma non è una validazione completa
 del file. Lo Step 3B aggiunge il decoder con limiti, la verifica del contenuto,
 metadati derivati dal contenuto effettivo, controllo dei permessi e la
-pubblicazione transazionale del file validato. Prima di esporre l'upload
-HTTP serviranno inoltre autenticazione di sessione, CSRF, limiti multipart
-e controlli di frequenza/quota. Lo Step 3A non aveva modificato Cargo.toml,
+pubblicazione transazionale del file validato. Lo Step 4A collega l'upload HTTP con autenticazione di sessione,
+CSRF e limiti multipart. Prima della messa in produzione restano
+da scegliere e implementare controlli di frequenza/quota persistenti. Lo Step 3A non aveva modificato Cargo.toml,
 Cargo.lock o lo schema.
 
 ### Collaudo dello Step 3A
@@ -247,8 +249,10 @@ funzionamento del sito.
 ## Step 3B — Validazione e pubblicazione
 
 Il modulo `src/attachment_publication.rs` introduce il servizio interno
-`publish`, ancora **non collegato a una route HTTP**. Non modifica
-la cache HTML, il Markdown, le revisioni o gli utilizzi correnti.
+`publish`, originariamente non collegato a una route HTTP e ora
+usato dallo Step 4A per i nuovi caricamenti. Non modifica
+la cache HTML, il Markdown o gli utilizzi correnti. Dal ritocco dello Step 4A
+registra anche una revisione per ogni pubblicazione riuscita.
 
 ### Validazione
 
@@ -258,7 +262,7 @@ Usiamo un decoder esistente, non una verifica basata soltanto su magic bytes.
 
 - Nome valido secondo la stessa politica del resolver HTTP.
 - Dimensione compressa non nulla ed entro `ATTACHMENTS_MAX_BYTES`
-  (predefinito 10 MiB).
+  (predefinito 2 MiB).
 - Il formato individuato, l'estensione e la firma devono concordare.
   Sono rifiutati anche i comuni casi di terminatore mancante o di dati
   appesi dopo il terminatore (per WebP si verifica la lunghezza RIFF).
@@ -370,5 +374,136 @@ pubblicazione, conservazione dell'originale e dei suoi metadati
 nel cestino, URL invariato, riutilizzo di identità inattiva, riferimenti
 invariati, rollback con errore SQL forzato e conferme concorrenti.
 I test usano database SQLite e storage temporanei, separati dal DB
-di lavoro. Non è stato aggiunto nessun endpoint per caricare immagini
-dal browser, quindi l'interfaccia rimane invariata.
+di lavoro. Lo Step 3B non aveva ancora aggiunto un endpoint per
+caricare immagini dal browser.
+
+
+## Step 4A — Vista di servizio Allegati e primo caricamento
+
+All'interno del menu Azioni di una pagina esistente viene aggiunta la voce
+Allegati. La route `GET /~allegati/{*path}` è consultabile anche da chi non
+ha effettuato il login. Il percorso della pagina viene normalizzato
+come nelle altre route wiki; la pagina deve esistere.
+
+La vista mostra gli allegati attivi di proprietà della pagina, con
+anteprima, nome, dimensione, data del caricamento e URL pubblico. Per ora
+le anteprime utilizzano direttamente il file pubblicato con caricamento
+lazy e dimensionamento CSS, non si creano file miniatura sul disco.
+Chi consulta la vista non riceve le chiavi fisiche dello storage né
+i file cestinati. Il campo URL è selezionabile anche senza JavaScript;
+il pulsante Copia URL, quando disponibile, usa gli appunti del browser
+o seleziona il campo se la copia automatica non è consentita.
+
+Il nuovo URL deve funzionare sia con il Markdown:
+
+```markdown
+![Impostazioni video](/~media/123/settings.png)
+```
+
+sia con il tag HTML che l'editor già propone, mantenendo allineamento e
+dimensioni:
+
+```html
+<div align="center">
+  <img src="/~media/123/settings.png" width="400">
+</div>
+```
+
+Il pulsante dell'editor e il renderer non sono stati modificati;
+è stato solo aggiunto un test di regressione per questa combinazione.
+L'inserimento automatico del riferimento dall'editor appartiene allo Step 4B.
+
+### Caricamento
+
+La route `POST /~allegati/{*path}` accetta un form multipart con un token
+CSRF e un singolo campo file. Il token è derivato dalla sessione e dall'ID
+della pagina proprietaria, deve precedere il file nel form e viene verificato
+prima di raccogliere i dati del file. Il browser invia il nome locale;
+viene applicata la politica ASCII già usata dal resolver, senza modificare
+silenziosamente il nome. Il Content-Type dichiarato dal client non è fidato.
+
+- Utente autenticato su pagina modificabile; gli utenti comuni non possono
+  pubblicare su pagine protette, staff/admin sì. Il servizio di pubblicazione
+  controlla nuovamente i permessi in transazione.
+- Limite del corpo multipart: `ATTACHMENTS_MAX_BYTES` + 64 KiB di overhead,
+  solo su questa route. Il file viene letto a chunk con limite esatto dei
+  byte configurati; richieste con altri campi/file o parsing incompleto
+  vengono rifiutate prima di pubblicare.
+- Al massimo due richieste di upload ammesse contemporaneamente alla lettura
+  del form; le altre ricevono 503. Il parsing del form ha un timeout di 60 s,
+  distinto dal tempo impiegato per la validazione/pubblicazione.
+- La route ricontrolla la sessione dopo la lettura del form. Il servizio
+  prosegue con la validazione e la pubblicazione sviluppate nello Step 3B.
+- Successo: redirect 303 alla vista Allegati; ricaricare il risultato
+  non reinvia il file. Errori gestiti: messaggio nella vista e status
+  coerente (401/403/400/413/409/500, ecc.). Le pagine contenenti token
+  e i redirect non vengono memorizzati in cache.
+- Lo Step 4A passa intenzionalmente solo `ExpectedAttachment::Empty`:
+  un nome attivo già esistente restituisce 409, senza sostituire né
+  cestinare alcun file. Gli ID senza file attivo sono riutilizzati
+  come nello Step 3B. Abiliteremo la conferma della sostituzione nello
+  Step 4C, quando gli utilizzi correnti saranno tracciati in modo affidabile.
+
+Non è ancora presente la gestione delle quote di disco complessive e della
+frequenza persistente per account, né il blocco/sospensione utente. Il
+prototipo resta da collaudare in locale; prima di una pubblicazione aperta
+occorre decidere queste misure con l'amministratore. L'uso di anteprime
+su pagine con molti allegati/immagini grandi potrà essere ottimizzato
+in seguito. La vista non afferma ancora che un allegato non è utilizzato:
+il tracciamento e gli avvisi sulle guide utilizzatrici verranno collegati
+nello Step 4C.
+
+### Collaudo dello Step 4A
+
+È abilitata la feature `multipart` della dipendenza axum già presente.
+Cargo.lock deve essere rigenerato da Cargo, non modificato a mano:
+
+```bash
+cargo check
+git diff --stat Cargo.lock
+cargo test --locked
+cargo build --locked
+node tests/attachment_list_ui.cjs
+# Server normale fermo: test HTTP su database e storage temporanei
+python3 tests/attachments_http.py
+python3 tests/media_http.py
+python3 tests/attachment_migrations.py
+```
+
+Non ci sono nuove migrazioni. I test HTTP creano database, sessioni e
+storage temporanei, avviano e terminano il proprio server sulla porta
+3000; verificano autenticazione, CSRF, pagina protetta, file non validi,
+limiti, primo caricamento, URL pubblico, conflitto sul nome, redirect,
+percorso Unicode e compatibilità HTML/Markdown.
+
+Per la prova manuale, a server avviato con il DB `wiki-attachments.db` e
+lo storage di lavoro, entrare in una pagina esistente non protetta,
+aprire Azioni → Allegati, caricare un piccolo PNG, copiare il relativo
+URL e inserirlo nel tag HTML dell'editor o in Markdown. Controllare anche
+l'accesso senza login, il rifiuto di un nome duplicato e i temi chiaro/scuro
+su desktop e smartphone. Non è richiesta una modifica del file .env.
+
+### Ritocchi dello Step 4A — Revisioni e interfaccia
+
+- Limite predefinito ridotto a 2 MiB per file. Se il valore è già
+  impostato in `.env`, aggiornare `ATTACHMENTS_MAX_BYTES=2097152`
+  oppure rimuoverlo per usare il default. Il limite di lettura non cambia.
+- Le anteprime hanno un riquadro di massimo 250 × 150 px, senza deformare
+  le immagini; il campo URL si estende per tutta la larghezza della lista.
+  Su schermi stretti la lista si dispone su una colonna.
+- La nuova migrazione aggiunge `page_revisions.revision_kind`: le revisioni
+  precedenti sono di tipo `content`, quelle degli allegati sono di tipo
+  `attachment`. Il caricamento riuscito registra autore, data e commento
+  (ad esempio «Aggiunto allegato: settings.png») nella stessa transazione
+  della pubblicazione, anche se il testo è invariato. Le sostituzioni
+  future sono registrate con «Sostituito allegato: ...».
+- Il ripristino di una revisione continua a riguardare esclusivamente il
+  contenuto e i metadati della pagina: le immagini non sono versionate.
+  I commenti automatici non entrano nei suggerimenti dell'editor.
+- Un caricamento non invalida il blocco di modifica già acquisito:
+  soltanto una nuova revisione di tipo `content` rende obsoleta la base
+  dell'editor. I controlli di permesso, scadenza e token restano invariati.
+- Gli allegati già caricati prima di questa migrazione non generano
+  retroattivamente nuove revisioni.
+
+Collaudo aggiuntivo: `python3 tests/attachment_revision_migrations.py`.

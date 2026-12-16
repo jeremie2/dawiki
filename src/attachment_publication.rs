@@ -1,6 +1,6 @@
 //! Validated image publication and conservative replacement.
-//! No HTTP write endpoint yet: an eventual handler must authenticate the
-//! session, verify CSRF, enforce multipart/body limits and pass the actor ID.
+//! The HTTP handler authenticates the session, verifies CSRF, enforces
+//! multipart/body limits and passes the actor ID.
 use std::{io, io::Cursor};
 
 use image::{
@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 use crate::{
     attachments::Attachment,
     media_storage::{self, MediaStorage},
+    revision_store,
 };
 
 const MAX_SIDE: u32 = 8192;
@@ -295,6 +296,10 @@ async fn write_metadata(
         }
     }
 
+    let action = if replaced { "Sostituito" } else { "Aggiunto" };
+    let comment = format!("{action} allegato: {file_name}");
+    revision_store::record_attachment_change(tx, page_id, actor_id, &comment).await?;
+
     Ok(PublishedAttachment { id, file_name: file_name.into(), replaced, storage_key: prepared.key.clone() })
 }
 
@@ -558,6 +563,101 @@ mod tests {
         let admin = publish(&db, &storage, 2, 3, "other.png", ExpectedAttachment::Empty, data).await.unwrap();
         assert_eq!(active(&db, staff.id).await.active_uploaded_by, Some(2));
         assert_eq!(active(&db, admin.id).await.active_uploaded_by, Some(3));
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn publication_records_snapshot_without_invalidating_editor_or_cache() {
+        use crate::edit_locks;
+
+        let temp = TestDirectory::new();
+        let (db, storage) = fixture(&temp).await;
+        sqlx::query(
+            "UPDATE pages SET markdown='Test', html='<p>Test</p>', toc_html='',
+             render_version=1, forum_topic_id=123, updated_at='2000-01-01 00:00:00'
+             WHERE id=1",
+        ).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO page_ubuntu_releases VALUES(1,'24.04')")
+            .execute(&db).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        revision_store::append_revision(&mut tx, 1, 1, Some("Modifica testo")).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let mut conn = db.acquire().await.unwrap();
+        let lease = edit_locks::acquire(&mut conn, 1, 1, 1).await.unwrap().unwrap();
+        drop(conn);
+
+        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
+        let snapshot: (String, String, String, i64, i64, i64, String, String) = sqlx::query_as(
+            "SELECT r.title, r.markdown, r.revision_kind, r.author_id, r.forum_topic_id,
+                    r.revision_number, r.comment, v.version
+             FROM page_revisions r JOIN page_revision_ubuntu_releases v ON v.revision_id=r.id
+             WHERE r.page_id=1 AND r.revision_number=2",
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(
+            (snapshot.0.as_str(), snapshot.1.as_str(), snapshot.2.as_str(), snapshot.3,
+             snapshot.4, snapshot.5, snapshot.6.as_str(), snapshot.7.as_str()),
+            ("Owner", "Test", "attachment", 1, 123, 2, "Aggiunto allegato: x.png", "24.04"),
+        );
+        let cached: (String, String, String, i64, String) = sqlx::query_as(
+            "SELECT markdown,html,toc_html,render_version,updated_at FROM pages WHERE id=1",
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!((&cached.0[..], &cached.1[..], &cached.2[..], cached.3), ("Test", "<p>Test</p>", "", 1));
+        assert!(cached.4.as_str() > "2000-01-01 00:00:00");
+        let timestamp: String = sqlx::query_scalar(
+            "SELECT created_at FROM page_revisions WHERE page_id=1 AND revision_number=2",
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(timestamp, cached.4);
+
+        publish(&db, &storage, 1, 2, "x.png", expected(&first), png(2)).await.unwrap();
+        let comment: String = sqlx::query_scalar(
+            "SELECT comment FROM page_revisions WHERE page_id=1 AND revision_number=3",
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(comment, "Sostituito allegato: x.png");
+
+        let mut conn = db.acquire().await.unwrap();
+        assert_eq!(revision_store::recent_comments(&mut conn, 1).await.unwrap(), vec!["Modifica testo".to_owned()]);
+        assert!(edit_locks::renew(&mut conn, 1, 1, &lease.token).await.unwrap().is_some());
+        assert!(edit_locks::acquire(&mut conn, 1, 2, 3).await.unwrap().is_none());
+        drop(conn);
+
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(edit_locks::consume_for_save(&mut tx, 1, 1, &lease.token, 1, "Owner").await.unwrap(), Some(1));
+        let prepared = crate::render_cache::PreparedRender::new("Updated").unwrap();
+        assert!(revision_store::update_snapshot(&mut tx, 1, None, &prepared, None, 1, None).await.unwrap());
+        tx.commit().await.unwrap();
+
+        let mut conn = db.acquire().await.unwrap();
+        assert!(edit_locks::acquire(&mut conn, 1, 1, 2).await.unwrap().is_none());
+        assert!(edit_locks::acquire(&mut conn, 1, 1, 4).await.unwrap().is_some());
+        drop(conn);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_revision_write_rolls_back_publication() {
+        let temp = TestDirectory::new();
+        let (db, storage) = fixture(&temp).await;
+        sqlx::query(
+            "CREATE TRIGGER test_fail_attachment_revision BEFORE INSERT ON page_revisions
+             BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+        ).execute(&db).await.unwrap();
+        sqlx::query("UPDATE pages SET updated_at='2000-01-01 00:00:00' WHERE id=1")
+            .execute(&db).await.unwrap();
+        let original: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id=1")
+            .fetch_one(&db).await.unwrap();
+        let result = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await;
+        assert!(matches!(result, Err(PublishError::Database(_))));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(count, 0);
+        let revisions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_revisions")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(revisions, 0);
+        let after: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id=1")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(after, original);
+        assert_eq!(blob_count(&temp), 0);
         db.close().await;
     }
 

@@ -1,7 +1,7 @@
 mod app_state;
 #[allow(dead_code)] // Attachment routes and reference integration come in later steps.
 mod attachments;
-#[allow(dead_code)] // Publication is exercised by tests until the upload UI is connected.
+#[allow(dead_code)] // Replacement confirmation and some result fields are wired in later steps.
 mod attachment_publication;
 mod edit_locks;
 mod error;
@@ -83,6 +83,7 @@ async fn main() {
     let media_storage = media_storage::MediaStorage::from_env()
         .expect("Impossibile inizializzare lo storage degli allegati");
 
+    let attachment_body_limit = media_storage.max_upload_bytes() as usize + 64 * 1024;
     let state = Arc::new(AppState { database, tera });
 
     let static_files = ServeDir::new("static");
@@ -107,6 +108,11 @@ async fn main() {
         .route("/ModificheRecenti", get(routes::pages::view_recent_changes))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
+        .route("/~allegati/{*path}",
+            get(routes::page_attachments::show)
+                .post(routes::page_attachments::upload)
+                .route_layer(axum::extract::DefaultBodyLimit::max(attachment_body_limit))
+                .route_layer(axum::Extension(media_storage.clone())))
         .route("/~media/{id}/{file_name}",
             get(routes::media::serve).layer(axum::Extension(media_storage)))
         .route("/{*path}", get(routes::pages::view_page))

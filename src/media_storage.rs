@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const HARD_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]

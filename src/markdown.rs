@@ -163,6 +163,16 @@ mod tests {
         assert!(render("[IND]").toc_html.is_empty());
         assert!(render("[IND]").html.contains("[IND]"));
     }
+    #[test]
+    fn local_media_url_survives_html_and_markdown_rendering() {
+        let url = "/~media/123/settings.png";
+        let markdown = format!("![Screenshot]({url})\n\n<div align=\"center\">\n  <img src=\"{url}\" width=\"400\">\n</div>");
+        let rendered = render(&markdown);
+        assert_eq!(rendered.html.matches("src=\"/~media/123/settings.png\"").count(), 2);
+        assert!(rendered.html.contains("align=\"center\""));
+        assert!(rendered.html.contains("width=\"400\""));
+        assert!(rendered.html.contains("alt=\"Screenshot\""));
+    }
     #[test] fn unsafe_html() { assert!(!render("<script>alert(1)</script>").html.contains("<script")); }
     #[test] fn escaped_heading() { assert!(!render("[IND]\n\n# &lt;script&gt;").toc_html.contains("<script")); }
 }

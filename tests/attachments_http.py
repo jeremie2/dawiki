@@ -1,0 +1,233 @@
+"""Real upload/list/renderer smoke test, isolated from the development wiki.
+Build with cargo build --locked and stop the normal server (port 3000).
+"""
+from contextlib import closing
+import hashlib
+from html import unescape
+import http.client
+import os
+from pathlib import Path
+import re
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+
+from media_http import png
+
+PROJECT = Path(__file__).resolve().parents[1]
+PAGE = "/Hardware/Video/Amd"
+LIST = "/~allegati" + PAGE
+PROTECTED = "/~allegati/Protected"
+RAW_USER = "a" * 64
+RAW_STAFF = "b" * 64
+
+
+def request(path, method="GET", body=None, headers=None, session=None):
+    headers = dict(headers or {})
+    if session is not None:
+        headers["Cookie"] = "dawiki_session=" + session
+    connection = http.client.HTTPConnection("127.0.0.1", 3000, timeout=10)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        return response.status, response.headers, response.read()
+    finally:
+        connection.close()
+
+
+def text(response):
+    return unescape(response[2].decode("utf-8"))
+
+
+def expect(response, status):
+    assert response[0] == status, (response[0], status, response[2][:600])
+    return response
+
+
+def csrf_for(path, session):
+    response = expect(request(path, session=session), 200)
+    assert response[1]["Cache-Control"] == "no-store"
+    match = re.search(r'name="csrf"\s+value="([a-f0-9]{64})"', text(response))
+    assert match, "Missing upload CSRF token"
+    return match.group(1)
+
+
+def multipart(parts):
+    boundary = "dawiki-upload-smoke-test-boundary"
+    body = bytearray()
+    for name, filename, data in parts:
+        body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"".encode())
+        if filename is not None:
+            # Deliberately misleading MIME header: the decoder must identify content.
+            body.extend(f'; filename="{filename}"\r\nContent-Type: application/octet-stream'.encode())
+        body.extend(b"\r\n\r\n" + data + b"\r\n")
+    body.extend(f"--{boundary}--\r\n".encode())
+    return bytes(body), {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+
+def upload(path, session, csrf, name, data, extra=False, reverse=False):
+    parts = [("csrf", None, csrf.encode()), ("file", name, data)]
+    if extra:
+        parts.append(("file", "other.png", data))
+    if reverse:
+        parts.reverse()
+    body, headers = multipart(parts)
+    return request(path, "POST", body, headers, session)
+
+
+def fixtures(db):
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("""INSERT INTO users (id,nickname,email,role) VALUES
+        (1,'testuser','testuser@example.invalid','user'),
+        (2,'teststaff','teststaff@example.invalid','staff')""")
+    for user_id, token in [(1, RAW_USER), (2, RAW_STAFF)]:
+        db.execute("""INSERT INTO user_sessions (user_id,token_hash,expires_at)
+            VALUES(?,?,datetime('now','+1 day'))""",
+            (user_id, hashlib.sha256(token.encode()).hexdigest()))
+    db.execute("""INSERT INTO pages (id,path,title,markdown,is_protected) VALUES
+        (1,'Hardware/Video/Amd','Amd','',0),
+        (2,'Protected','Protected','',1),
+        (3,'Other','Other','',0),
+        (4,'Hardware/Unità','Unità','',0)""")
+    db.execute("""INSERT INTO page_revisions
+        (page_id,revision_number,title,markdown,author_id,created_at)
+        SELECT id,1,title,markdown,1,updated_at FROM pages""")
+    db.commit()
+
+
+def case(db, storage):
+    first = png((255, 0, 0))
+    second = png((0, 0, 255))
+
+    public = expect(request(LIST), 200)
+    assert "Nessun allegato presente" in text(public)
+    assert 'type="file"' not in text(public)
+    assert "Accedi" in text(public)
+    assert LIST in text(expect(request(PAGE), 200))
+    expect(request("/~allegati/NonEsiste"), 404)
+
+    token = csrf_for(LIST, RAW_USER)
+    staff_token = csrf_for(PROTECTED, RAW_STAFF)
+    other_token = csrf_for("/~allegati/Other", RAW_USER)
+    assert token != other_token
+    assert 'type="file"' not in text(expect(request(PROTECTED, session=RAW_USER), 200))
+
+    expect(upload(LIST, None, token, "picture.png", first), 401)
+    expect(upload(LIST, RAW_USER, "x" * 64, "picture.png", first), 403)
+    expect(upload(LIST, RAW_USER, other_token, "picture.png", first), 403)
+    expect(upload(PROTECTED, RAW_USER, token, "picture.png", first), 403)
+    expect(upload(LIST, RAW_USER, token, "picture.png", first, reverse=True), 403)
+    expect(upload(LIST, RAW_USER, token, "bad name.png", first), 400)
+    expect(upload(LIST, RAW_USER, token, "fake.png", b"not an image"), 400)
+    expect(upload(LIST, RAW_USER, token, "picture.png", b""), 400)
+    expect(upload(LIST, RAW_USER, token, "picture.png", b"x" * 1025), 413)
+    expect(upload(LIST, RAW_USER, token, "picture.png", first, extra=True), 400)
+    assert db.execute("SELECT COUNT(*) FROM attachments").fetchone() == (0,)
+    assert not list(storage.iterdir())
+    assert db.execute("SELECT COUNT(*) FROM page_revisions WHERE revision_kind='attachment'").fetchone() == (0,)
+    print("PASS: public list, authentication, scoped CSRF, protected page, invalid and oversized uploads")
+
+    response = expect(upload(LIST, RAW_USER, token, "picture.png", first), 303)
+    assert response[1]["Location"] == LIST + "?uploaded=1"
+    assert response[1]["Cache-Control"] == "no-store"
+    row = db.execute("""SELECT id,active_storage_key,active_uploaded_by,active_media_type
+        FROM attachments WHERE owner_page_id=1 AND file_name='picture.png'""").fetchone()
+    assert row is not None and row[2:] == (1, "image/png"), row
+    aid, key = row[:2]
+    url = f"/~media/{aid}/picture.png"
+    assert (storage / key).read_bytes() == first
+    assert db.execute("""SELECT revision_number,title,markdown,author_id,comment,revision_kind
+        FROM page_revisions WHERE page_id=1 ORDER BY revision_number DESC LIMIT 1""").fetchone() == (
+        2, "Amd", "", 1, "Aggiunto allegato: picture.png", "attachment")
+    for path in ("/~storico" + PAGE, "/ModificheRecenti"):
+        history = text(expect(request(path), 200))
+        assert "Aggiunto allegato: picture.png" in history and "testuser" in history
+
+    listed = text(expect(request(response[1]["Location"], session=RAW_USER), 200))
+    assert "Immagine caricata" in listed and url in listed and key not in listed
+    assert "png, jpeg, gif o webp massimo 1 KiB per file." in listed
+    visitor = text(expect(request(LIST), 200))
+    assert url in visitor and 'type="file"' not in visitor and key not in visitor
+    assert expect(request(url), 200)[2] == first
+    expect(upload(LIST, RAW_USER, token, "picture.png", second), 409)
+    assert expect(request(url), 200)[2] == first
+    assert db.execute("SELECT COUNT(*) FROM attachment_trash").fetchone() == (0,)
+    assert len(list(storage.iterdir())) == 1
+    assert db.execute("SELECT COUNT(*) FROM page_revisions WHERE page_id=1").fetchone() == (2,)
+    print("PASS: actual upload, PRG, public URL, history and no accidental replacement")
+
+    expect(upload(PROTECTED, RAW_STAFF, staff_token, "picture.png", second), 303)
+    assert db.execute("SELECT active_uploaded_by FROM attachments WHERE owner_page_id=2").fetchone() == (2,)
+    unicode_path = "/~allegati/Hardware/Unit%C3%A0"
+    unicode_token = csrf_for(unicode_path, RAW_USER)
+    response = expect(upload(unicode_path, RAW_USER, unicode_token, "another.png", first), 303)
+    assert response[1]["Location"] == unicode_path + "?uploaded=1"
+    print("PASS: staff on a protected page, Unicode page path and encoded redirect")
+
+    # Attachments are usable directly in BOTH markup forms with alignment/width.
+    markdown = f'![Screenshot]({url})\n\n<div align="center">\n  <img src="{url}" width="400">\n</div>'
+    db.execute("UPDATE pages SET markdown=? WHERE id=1", (markdown,))
+    db.commit()
+    rendered = text(expect(request(PAGE), 200))
+    assert rendered.count(f'src="{url}"') == 2, rendered
+    assert 'align="center"' in rendered and 'width="400"' in rendered
+    assert 'alt="Screenshot"' in rendered
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("PASS: same attachment renders with Markdown and HTML width/alignment")
+
+
+def main():
+    binary = PROJECT / "target/debug/dawiki"
+    if not binary.is_file():
+        raise SystemExit("Compila prima con cargo build --locked")
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        if sock.connect_ex(("127.0.0.1", 3000)) == 0:
+            raise SystemExit("Ferma il server sulla porta 3000 prima del test")
+
+    with tempfile.TemporaryDirectory(prefix="dawiki-attachments-http-") as directory:
+        root = Path(directory)
+        db_path = root / "test.db"
+        db_path.touch()
+        storage = root / "media"
+        env = os.environ.copy()
+        env.update(DATABASE_URL="sqlite://" + str(db_path),
+                   ATTACHMENTS_DIR=str(storage), ATTACHMENTS_MAX_BYTES="1024")
+        log_path = root / "server.log"
+        with log_path.open("w+") as log:
+            process = subprocess.Popen([str(binary)], cwd=PROJECT, env=env,
+                                       stdout=log, stderr=subprocess.STDOUT)
+            try:
+                for _ in range(100):
+                    if process.poll() is not None:
+                        raise AssertionError("Il server di collaudo si è arrestato")
+                    try:
+                        response = request("/~media/999/absent.png")
+                        if response[0] == 404 and response[1]["Cache-Control"] == "no-store":
+                            break
+                    except (OSError, http.client.HTTPException):
+                        pass
+                    time.sleep(.1)
+                else:
+                    raise AssertionError("Il server di collaudo non risponde")
+                with closing(sqlite3.connect(db_path)) as db:
+                    fixtures(db)
+                    case(db, storage)
+            except Exception:
+                log.flush()
+                print(log_path.read_text(encoding="utf-8", errors="replace"))
+                raise
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+if __name__ == "__main__":
+    main()

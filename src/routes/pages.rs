@@ -680,7 +680,7 @@ fn is_unique_constraint_error(error: &sqlx::Error) -> bool {
 }
 
 /// Builds template data including breadcrumbs.
-fn page_view_context(
+pub(super) fn page_view_context(
     path: &str,
     title: &str,
     content_html: &str,
@@ -713,6 +713,7 @@ fn page_view_context(
     context.insert("toc_html", &toc_html);
     context.insert("history_url", &format!("/~storico/{path}"));
     context.insert("source_url", &format!("/~sorgente/{path}"));
+    context.insert("attachments_url", &format!("/~allegati/{path}"));
     context.insert("page_url", &format!("/{path}"));
     context.insert("edit_url", &format!("/~modifica/{path}"));
 

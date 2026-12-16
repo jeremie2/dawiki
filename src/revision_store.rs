@@ -12,7 +12,7 @@ pub async fn recent_comments(
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT comment FROM page_revisions
-         WHERE author_id = ? AND comment IS NOT NULL AND trim(comment) <> ''
+         WHERE author_id = ? AND revision_kind = 'content' AND comment IS NOT NULL AND trim(comment) <> ''
          GROUP BY comment
          ORDER BY MAX(id) DESC
          LIMIT 20",
@@ -29,17 +29,43 @@ pub async fn append_revision(
     author_id: i64,
     comment: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    append_revision_kind(tx, page_id, author_id, comment, "content").await
+}
+
+/// Record an attachment event in the same transaction as its publication.
+/// Keep the canonical source, current metadata and rendered cache unchanged.
+pub async fn record_attachment_change(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    author_id: i64,
+    comment: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE pages SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(page_id)
+        .execute(&mut **tx)
+        .await?;
+    append_revision_kind(tx, page_id, author_id, Some(comment), "attachment").await
+}
+
+async fn append_revision_kind(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    author_id: i64,
+    comment: Option<&str>,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
     let revision_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO page_revisions
-             (page_id, revision_number, title, markdown, author_id, created_at, comment, forum_topic_id)
+             (page_id, revision_number, title, markdown, author_id, created_at, comment, forum_topic_id, revision_kind)
          SELECT id, (SELECT COALESCE(MAX(revision_number), 0) + 1
                      FROM page_revisions WHERE page_id = pages.id),
-                title, markdown, ?, updated_at, ?, forum_topic_id
+                title, markdown, ?, updated_at, ?, forum_topic_id, ?
          FROM pages WHERE id = ?
          RETURNING id",
     )
     .bind(author_id)
     .bind(comment)
+    .bind(kind)
     .bind(page_id)
     .fetch_one(&mut **tx)
     .await?;

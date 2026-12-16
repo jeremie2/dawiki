@@ -1,0 +1,322 @@
+//! Page attachments: public list and authenticated, bounded first upload.
+//! Replacement is intentionally not exposed until dependency tracking is wired.
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    extract::{Multipart, Path, Query, State, multipart::MultipartError},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+    Extension,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+
+use crate::{
+    app_state::AppState,
+    attachment_publication::{self, ExpectedAttachment, PublishError},
+    attachments,
+    error::AppError,
+    media_storage::{self, MediaStorage},
+    page_path::normalize_page_path,
+};
+
+use super::{
+    auth::{attachment_form_token, current_user, CurrentUser},
+    pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult},
+};
+
+// Bound the number of bodies buffered by this route, separately from the
+// publication service's decoder semaphore. Refuse rather than queue uploads.
+static UPLOAD_SLOTS: Semaphore = Semaphore::const_new(2);
+const FORM_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(sqlx::FromRow)]
+struct OwnerPage {
+    id: i64,
+    title: String,
+    is_protected: i64,
+}
+
+#[derive(Serialize)]
+struct AttachmentItem {
+    file_name: String,
+    url: String,
+    size_label: String,
+    uploaded_at: String,
+}
+
+#[derive(Deserialize)]
+pub struct AttachmentsQuery {
+    uploaded: Option<u8>,
+}
+
+fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn size_label(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 && bytes % (1024 * 1024) == 0 {
+        format!("{} MiB", bytes / (1024 * 1024))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 && bytes % 1024 == 0 {
+        format!("{} KiB", bytes / 1024)
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn may_upload(page: &OwnerPage, user: Option<&CurrentUser>) -> bool {
+    user.is_some_and(|user| page.is_protected == 0 || can_edit_protected(user.role))
+}
+
+// Keep non-ASCII page paths correctly encoded for the Location HTTP header.
+fn service_url(path: &str) -> String {
+    let mut url = url::Url::parse("http://localhost/").expect("constant URL");
+    url.set_path(&format!("/~allegati/{path}"));
+    url.path().to_owned()
+}
+
+async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
+    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected FROM pages WHERE path=?")
+        .bind(path).fetch_optional(&state.database).await?
+        .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
+}
+
+async fn render_list(
+    state: &AppState,
+    storage: &MediaStorage,
+    path: &str,
+    headers: &HeaderMap,
+    notice: bool,
+    problem: Option<(StatusCode, &'static str)>,
+) -> AppResult {
+    let page = owner(state, path).await?;
+    let user = current_user(state, headers).await?;
+    let can_upload = may_upload(&page, user.as_ref());
+    let mut connection = state.database.acquire().await?;
+    let files = attachments::list_owned(&mut connection, page.id).await?;
+    drop(connection);
+    // Never expose storage keys or inactive/trash files through template data.
+    let items = files.into_iter().filter_map(|file| {
+        if file.active_storage_key.is_none() || media_storage::media_type(&file.file_name).is_none() {
+            return None;
+        }
+        let size = u64::try_from(file.active_size_bytes?).ok()?;
+        let url = format!("/~media/{}/{}", file.id, file.file_name);
+        Some(AttachmentItem {
+            file_name: file.file_name,
+            url,
+            size_label: size_label(size),
+            uploaded_at: file.active_uploaded_at?,
+        })
+    }).collect::<Vec<_>>();
+
+    let mut context = page_view_context(path, &page.title, "", "");
+    insert_navigation_context(&mut context, user.as_ref());
+    context.insert("show_attachments", &true);
+    context.insert("page_actions_visible", &true);
+    context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("can_edit_page", &can_upload);
+    context.insert("can_upload", &can_upload);
+    context.insert("attachments_url", &service_url(path));
+    context.insert("attachments", &items);
+    context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
+    context.insert("uploaded", &notice);
+    if can_upload {
+        let csrf = attachment_form_token(headers, page.id)
+            .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+        context.insert("attachment_csrf", &csrf);
+    }
+    if let Some((_, message)) = problem {
+        context.insert("upload_error", &message);
+    }
+    let mut response = render_template(&state.tera, "page_attachments.html", context)?;
+    if let Some((status, _)) = problem {
+        *response.status_mut() = status;
+    }
+    Ok(no_store(response))
+}
+
+pub async fn show(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(raw_path): Path<String>,
+    Query(query): Query<AttachmentsQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    render_list(&state, &storage, &path, &headers, query.uploaded == Some(1), None).await
+}
+
+type FormProblem = (StatusCode, &'static str);
+
+fn malformed() -> FormProblem {
+    (StatusCode::BAD_REQUEST, "Richiesta di caricamento non valida. Seleziona un solo file.")
+}
+
+fn unauthorized_csrf() -> FormProblem {
+    (StatusCode::FORBIDDEN, "Sessione non valida per questa pagina. Riapri la pagina Allegati.")
+}
+
+fn too_large() -> FormProblem {
+    (StatusCode::PAYLOAD_TOO_LARGE, "Il file supera la dimensione massima consentita.")
+}
+
+fn multipart_problem(error: MultipartError) -> FormProblem {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        too_large()
+    } else {
+        malformed()
+    }
+}
+
+/// Read exactly csrf, then file, with the token checked BEFORE file bytes are
+/// collected. The native HTML form sends the fields in this order.
+/// Ignore the client-supplied MIME type; publication validates the actual image.
+async fn read_form(
+    mut multipart: Multipart,
+    expected_token: &str,
+    limit: usize,
+) -> Result<(String, Vec<u8>), FormProblem> {
+    {
+        let mut field = multipart.next_field().await.map_err(multipart_problem)?.ok_or_else(malformed)?;
+        if field.name() != Some("csrf") || field.file_name().is_some() {
+            return Err(unauthorized_csrf());
+        }
+        let mut token = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(multipart_problem)? {
+            if chunk.len() > 64 - token.len() {
+                return Err(unauthorized_csrf());
+            }
+            token.extend_from_slice(&chunk);
+        }
+        if token.as_slice() != expected_token.as_bytes() {
+            return Err(unauthorized_csrf());
+        }
+    }
+
+    let (name, data) = {
+        let mut field = multipart.next_field().await.map_err(multipart_problem)?.ok_or_else(malformed)?;
+        if field.name() != Some("file") {
+            return Err(malformed());
+        }
+        let name = field.file_name().ok_or_else(malformed)?.to_owned();
+        if media_storage::media_type(&name).is_none() {
+            return Err((StatusCode::BAD_REQUEST, "Nome o formato del file non consentito."));
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(multipart_problem)? {
+            if chunk.len() > limit - data.len() {
+                return Err(too_large());
+            }
+            data.extend_from_slice(&chunk);
+        }
+        if data.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "Il file è vuoto."));
+        }
+        (name, data)
+    };
+
+    // Do not publish if the request contains additional files, duplicate fields
+    // or an invalid multipart ending. All parsing finishes before publication.
+    if multipart.next_field().await.map_err(multipart_problem)?.is_some() {
+        return Err(malformed());
+    }
+    Ok((name, data))
+}
+
+fn publication_problem(error: PublishError) -> FormProblem {
+    match error {
+        PublishError::InvalidName => (StatusCode::BAD_REQUEST, "Nome o formato del file non consentito."),
+        PublishError::InvalidImage => (StatusCode::BAD_REQUEST, "Il file non è un'immagine valida o supportata."),
+        PublishError::ImageLimits => (StatusCode::BAD_REQUEST, "L'immagine supera i limiti di dimensioni o fotogrammi."),
+        PublishError::UploadSize => too_large(),
+        PublishError::PageNotFound => (StatusCode::NOT_FOUND, "La pagina non esiste più."),
+        PublishError::Forbidden => (StatusCode::FORBIDDEN, "Non hai i permessi per caricare allegati su questa pagina."),
+        PublishError::Conflict => (StatusCode::CONFLICT, "Esiste già un allegato attivo con questo nome. Scegli un altro nome."),
+        PublishError::CommitUncertain(ref error) => {
+            eprintln!("Esito pubblicazione allegato incerto: {error}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Esito del caricamento incerto. Controlla l'elenco prima di riprovare.")
+        }
+        other => {
+            eprintln!("Errore pubblicazione allegato: {other:?}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Impossibile completare il caricamento.")
+        }
+    }
+}
+
+pub async fn upload(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response()));
+    };
+    let page = owner(&state, &path).await?;
+    if !may_upload(&page, Some(&user)) {
+        return render_list(&state, &storage, &path, &headers, false,
+            Some((StatusCode::FORBIDDEN, "Non hai i permessi per caricare allegati su questa pagina."))).await;
+    }
+    let expected_token = attachment_form_token(&headers, page.id)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+
+    let Ok(_slot) = UPLOAD_SLOTS.try_acquire() else {
+        return render_list(&state, &storage, &path, &headers, false,
+            Some((StatusCode::SERVICE_UNAVAILABLE, "Ci sono altri caricamenti in corso. Riprova tra poco."))).await;
+    };
+    let form = tokio::time::timeout(
+        FORM_TIMEOUT, read_form(multipart, &expected_token, storage.max_upload_bytes() as usize),
+    ).await;
+    let (name, data) = match form {
+        Ok(Ok(value)) => value,
+        Ok(Err(problem)) => return render_list(&state, &storage, &path, &headers, false, Some(problem)).await,
+        Err(_) => return render_list(&state, &storage, &path, &headers, false,
+            Some((StatusCode::REQUEST_TIMEOUT, "Tempo disponibile per il caricamento scaduto."))).await,
+    };
+
+    // Resolve the session again after reading the body. The publication
+    // service rechecks role and page protection within the write transaction.
+    let Some(still_authenticated) = current_user(&state, &headers).await? else {
+        return Ok(no_store((StatusCode::UNAUTHORIZED, "Sessione scaduta. Accedi nuovamente.").into_response()));
+    };
+    if still_authenticated.id != user.id {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Sessione non valida.").into_response()));
+    }
+
+    match attachment_publication::publish(
+        &state.database, &storage, page.id, user.id, &name, ExpectedAttachment::Empty, data,
+    ).await {
+        Ok(_) => Ok(no_store(Redirect::to(&format!("{}?uploaded=1", service_url(&path))).into_response())),
+        Err(error) => {
+            let problem = publication_problem(error);
+            render_list(&state, &storage, &path, &headers, false, Some(problem)).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::auth::UserRole;
+
+    #[test]
+    fn protected_page_upload_policy_and_url_encoding() {
+        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0 };
+        let user = CurrentUser { id: 1, nickname: "user".into(), role: UserRole::User };
+        let staff = CurrentUser { id: 2, nickname: "staff".into(), role: UserRole::Staff };
+        assert!(!may_upload(&page, None));
+        assert!(may_upload(&page, Some(&user)));
+        page.is_protected = 1;
+        assert!(!may_upload(&page, Some(&user)));
+        assert!(may_upload(&page, Some(&staff)));
+        assert_eq!(service_url("Hardware/Unità"), "/~allegati/Hardware/Unit%C3%A0");
+    }
+}
