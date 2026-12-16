@@ -70,6 +70,18 @@ mod tests {
     }
 
     #[test]
+    fn keeps_optional_shadow_without_allowing_inline_style_or_events() {
+        let input = r#"<div align="center"><img src="/~media/12/test.png" width="400" class="img-shadow" style="position:fixed" onclick="alert(1)" alt="Test"></div>"#;
+        let output = sanitize_page_html(input).unwrap();
+        assert!(output.contains("class=\"img-shadow\""));
+        assert!(output.contains("src=\"/~media/12/test.png\""));
+        assert!(output.contains("align=\"center\""));
+        assert!(output.contains("width=\"400\""));
+        assert!(!output.contains("style="));
+        assert!(!output.contains("onclick="));
+    }
+
+    #[test]
     fn preserves_image_attributes() {
         let input = "<img src=\"https://example.com/image.png\" loading=\"lazy\" decoding=\"async\">";
         let output = sanitize_page_html(input).unwrap();

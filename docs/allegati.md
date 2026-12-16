@@ -1,13 +1,14 @@
-# Allegati — modello dati, storage, pubblicazione e vista (Step 2, 3A, 3B e 4A)
+# Allegati — modello dati, storage, pubblicazione, vista ed editor (Step 2, 3A, 3B, 4A e 4B)
 
 Branch `feature/attachments`. Decisioni concordate il 15 dicembre 2026.
 Lo Step 2 ha aggiunto schema, query di base e test. Lo Step 3A (vedi in fondo)
 introduce lo storage e la lettura HTTP pubblica. Lo Step 3B aggiunge
 la validazione e la pubblicazione transazionale, inclusa la sovrascrittura
 conservativa. Lo Step 4A collega il caricamento di nuovi file alla
-vista di servizio pubblica. L'inserimento automatico nell'editor,
-il tracciamento dei riferimenti, la conferma di sovrascrittura e le
-funzioni esplicite del cestino restano negli step successivi.
+vista di servizio pubblica. Lo Step 4B integra il caricamento e
+l'inserimento delle immagini nell'editor. Il tracciamento dei riferimenti,
+la conferma di sovrascrittura e le funzioni esplicite del cestino restano
+negli step successivi.
 
 ## Identità, proprietà e utilizzo
 
@@ -507,3 +508,70 @@ su desktop e smartphone. Non è richiesta una modifica del file .env.
   retroattivamente nuove revisioni.
 
 Collaudo aggiuntivo: `python3 tests/attachment_revision_migrations.py`.
+
+## Step 4B — Inserimento delle immagini nell'editor (16 dicembre 2026)
+
+Il pulsante Immagine apre una finestra modale. Consente di:
+
+- scegliere un allegato attivo di proprietà della pagina corrente, oppure
+  caricare un nuovo file senza abbandonare il testo, i metadati o il commento;
+- incollare un URL esistente, incluso quello di una guida diversa;
+- inserire HTML con testo alternativo, larghezza (400 px iniziali, vuota
+  per le dimensioni originali), allineamento e ombra facoltativa, oppure
+  Markdown standard (senza questi attributi HTML).
+
+Il caricamento è disponibile solo per le pagine già salvate, che hanno un
+ID proprietario. La creazione di una pagina permette comunque l'inserimento
+di URL già disponibili. Il caricamento è un'operazione immediata e registra
+una revisione, anche se poi si chiude la finestra o si annulla l'editing:
+solo il pulsante Inserisci modifica la bozza. Non si carica automaticamente
+al momento del salvataggio della pagina. Un nome già attivo dà conflitto,
+come nello Step 4A. La sovrascrittura resta nello Step 4C.
+
+La vista e il caricamento usano gli stessi handler esistenti, con una
+rappresentazione JSON richiesta esplicitamente tramite
+`/~allegati/{path}?format=json`. Il GET restituisce nome, URL e dimensione
+degli allegati attivi e, solo se autorizzati al caricamento, token CSRF
+specifico della pagina; indica anche il limite configurato. Il POST
+multipart verifica nuovamente tutti i permessi, il token, il limite,
+il contenuto e l'assenza di un file attivo omonimo. Risponde 201 con
+nome e URL pubblico in caso di successo; gli errori gestiti hanno
+status HTTP e messaggio JSON. Le risposte HTML preesistenti restano
+invariate (redirect 303 al successo). Non vengono esposte chiavi di storage.
+Il caricamento non invalida il blocco di modifica, ma l'inserimento nel
+testo richiede comunque un editor modificabile.
+
+### Ombra facoltativa
+
+```html
+<div align="center">
+  <img src="/~media/123/immagine.png" alt="Schermata" width="400" class="img-shadow">
+</div>
+```
+
+La classe `img-shadow` è già ammessa dal sanitizzatore (non sono consentiti
+stili inline arbitrari o gestori di eventi). L'anteprima applica inoltre
+DOMPurify già prima di inserire il risultato nel DOM, oltre che dopo
+la costruzione dell'indice. La regola CSS è limitata
+alle immagini nella guida e nell'anteprima dell'editor; l'ombra è adattata
+al tema scuro/chiaro, senza modificare il file. Non occorre rigenerare
+l'HTML preesistente: le regole del renderer e il suo numero di versione
+non sono cambiati. Non è richiesta alcuna migrazione del database.
+
+### Collaudo aggiuntivo
+
+```bash
+cargo check --locked
+cargo test --locked
+node tests/editor_images_ui.cjs
+cargo build --locked
+# A server normale fermo:
+python3 tests/attachments_http.py
+```
+
+Verificare manualmente l'apertura della finestra da una pagina esistente,
+la scelta di un file, un nuovo caricamento senza perdere la bozza,
+l'inserimento HTML con e senza ombra in entrambi i temi e la sintassi
+Markdown. Controllare che la revisione del caricamento preceda quella
+dell'eventuale salvataggio del contenuto. Provare anche un nome duplicato,
+la chiusura senza inserimento e la creazione di una nuova pagina.

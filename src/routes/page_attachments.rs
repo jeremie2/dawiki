@@ -1,4 +1,5 @@
 //! Page attachments: public list and authenticated, bounded first upload.
+//! The editor shares these routes via the explicit JSON format.
 //! Replacement is intentionally not exposed until dependency tracking is wired.
 use std::{sync::Arc, time::Duration};
 
@@ -6,7 +7,7 @@ use axum::{
     extract::{Multipart, Path, Query, State, multipart::MultipartError},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
-    Extension,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -48,6 +49,7 @@ struct AttachmentItem {
 #[derive(Deserialize)]
 pub struct AttachmentsQuery {
     uploaded: Option<u8>,
+    format: Option<String>,
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -92,6 +94,7 @@ async fn render_list(
     path: &str,
     headers: &HeaderMap,
     notice: bool,
+    json_format: bool,
     problem: Option<(StatusCode, &'static str)>,
 ) -> AppResult {
     let page = owner(state, path).await?;
@@ -115,6 +118,22 @@ async fn render_list(
         })
     }).collect::<Vec<_>>();
 
+    let csrf = if can_upload {
+        Some(attachment_form_token(headers, page.id)
+            .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?)
+    } else {
+        None
+    };
+    if json_format {
+        return Ok(no_store(Json(serde_json::json!({
+            "attachments": items,
+            "can_upload": can_upload,
+            "csrf": csrf,
+            "max_upload_bytes": storage.max_upload_bytes(),
+            "max_upload_label": size_label(storage.max_upload_bytes()),
+        })).into_response()));
+    }
+
     let mut context = page_view_context(path, &page.title, "", "");
     insert_navigation_context(&mut context, user.as_ref());
     context.insert("show_attachments", &true);
@@ -126,9 +145,7 @@ async fn render_list(
     context.insert("attachments", &items);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
     context.insert("uploaded", &notice);
-    if can_upload {
-        let csrf = attachment_form_token(headers, page.id)
-            .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    if let Some(csrf) = csrf {
         context.insert("attachment_csrf", &csrf);
     }
     if let Some((_, message)) = problem {
@@ -149,7 +166,8 @@ pub async fn show(
     headers: HeaderMap,
 ) -> AppResult {
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
-    render_list(&state, &storage, &path, &headers, query.uploaded == Some(1), None).await
+    render_list(&state, &storage, &path, &headers, query.uploaded == Some(1),
+        query.format.as_deref() == Some("json"), None).await
 }
 
 type FormProblem = (StatusCode, &'static str);
@@ -249,37 +267,56 @@ fn publication_problem(error: PublishError) -> FormProblem {
     }
 }
 
+// Keep the ordinary form response and the editor's JSON response on the
+// same authorization, parsing and publication path.
+async fn upload_problem(
+    state: &AppState,
+    storage: &MediaStorage,
+    path: &str,
+    headers: &HeaderMap,
+    json_format: bool,
+    problem: FormProblem,
+) -> AppResult {
+    if json_format {
+        let (status, message) = problem;
+        return Ok(no_store((status, Json(serde_json::json!({ "message": message }))).into_response()));
+    }
+    render_list(state, storage, path, headers, false, false, Some(problem)).await
+}
+
 pub async fn upload(
     State(state): State<Arc<AppState>>,
     Extension(storage): Extension<MediaStorage>,
     Path(raw_path): Path<String>,
+    Query(query): Query<AttachmentsQuery>,
     headers: HeaderMap,
     multipart: Multipart,
 ) -> AppResult {
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let json_format = query.format.as_deref() == Some("json");
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response()));
     };
     let page = owner(&state, &path).await?;
     if !may_upload(&page, Some(&user)) {
-        return render_list(&state, &storage, &path, &headers, false,
-            Some((StatusCode::FORBIDDEN, "Non hai i permessi per caricare allegati su questa pagina."))).await;
+        return upload_problem(&state, &storage, &path, &headers, json_format,
+            (StatusCode::FORBIDDEN, "Non hai i permessi per caricare allegati su questa pagina.")).await;
     }
     let expected_token = attachment_form_token(&headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
 
     let Ok(_slot) = UPLOAD_SLOTS.try_acquire() else {
-        return render_list(&state, &storage, &path, &headers, false,
-            Some((StatusCode::SERVICE_UNAVAILABLE, "Ci sono altri caricamenti in corso. Riprova tra poco."))).await;
+        return upload_problem(&state, &storage, &path, &headers, json_format,
+            (StatusCode::SERVICE_UNAVAILABLE, "Ci sono altri caricamenti in corso. Riprova tra poco.")).await;
     };
     let form = tokio::time::timeout(
         FORM_TIMEOUT, read_form(multipart, &expected_token, storage.max_upload_bytes() as usize),
     ).await;
     let (name, data) = match form {
         Ok(Ok(value)) => value,
-        Ok(Err(problem)) => return render_list(&state, &storage, &path, &headers, false, Some(problem)).await,
-        Err(_) => return render_list(&state, &storage, &path, &headers, false,
-            Some((StatusCode::REQUEST_TIMEOUT, "Tempo disponibile per il caricamento scaduto."))).await,
+        Ok(Err(problem)) => return upload_problem(&state, &storage, &path, &headers, json_format, problem).await,
+        Err(_) => return upload_problem(&state, &storage, &path, &headers, json_format,
+            (StatusCode::REQUEST_TIMEOUT, "Tempo disponibile per il caricamento scaduto.")).await,
     };
 
     // Resolve the session again after reading the body. The publication
@@ -294,10 +331,14 @@ pub async fn upload(
     match attachment_publication::publish(
         &state.database, &storage, page.id, user.id, &name, ExpectedAttachment::Empty, data,
     ).await {
+        Ok(published) if json_format => Ok(no_store((StatusCode::CREATED, Json(serde_json::json!({
+            "url": format!("/~media/{}/{}", published.id, published.file_name),
+            "file_name": published.file_name,
+        }))).into_response())),
         Ok(_) => Ok(no_store(Redirect::to(&format!("{}?uploaded=1", service_url(&path))).into_response())),
         Err(error) => {
             let problem = publication_problem(error);
-            render_list(&state, &storage, &path, &headers, false, Some(problem)).await
+            upload_problem(&state, &storage, &path, &headers, json_format, problem).await
         }
     }
 }

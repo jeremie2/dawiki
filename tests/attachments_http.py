@@ -5,6 +5,7 @@ from contextlib import closing
 import hashlib
 from html import unescape
 import http.client
+import json
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,13 @@ def text(response):
 def expect(response, status):
     assert response[0] == status, (response[0], status, response[2][:600])
     return response
+
+
+def api(response, status=200):
+    response = expect(response, status)
+    assert response[1]["Content-Type"].startswith("application/json")
+    assert response[1]["Cache-Control"] == "no-store"
+    return json.loads(response[2])
 
 
 def csrf_for(path, session):
@@ -166,17 +174,63 @@ def case(db, storage):
     assert response[1]["Location"] == unicode_path + "?uploaded=1"
     print("PASS: staff on a protected page, Unicode page path and encoded redirect")
 
+    # Editor shares the same permissions and publication handler via JSON.
+    api_path = LIST + "?format=json"
+    anonymous = api(request(api_path))
+    assert not anonymous["can_upload"] and anonymous["csrf"] is None
+    assert anonymous["attachments"][0]["url"] == url
+    assert key not in json.dumps(anonymous)
+    editor = api(request(api_path, session=RAW_USER))
+    assert editor["can_upload"] and editor["csrf"] == token
+    assert editor["max_upload_bytes"] == 1024
+    protected = api(request(PROTECTED + "?format=json", session=RAW_USER))
+    assert not protected["can_upload"] and protected["csrf"] is None
+    assert api(request(PROTECTED + "?format=json", session=RAW_STAFF))["csrf"] == staff_token
+    expect(upload(api_path, None, token, "editor.png", first), 401)
+    for auth_token in ("x" * 64, other_token):
+        assert api(upload(api_path, RAW_USER, auth_token, "editor.png", first), 403)["message"]
+    assert api(upload(PROTECTED + "?format=json", RAW_USER, token, "editor.png", first), 403)["message"]
+    assert api(upload(api_path, RAW_USER, token, "bad.png", b"bad"), 400)["message"]
+    assert api(upload(api_path, RAW_USER, token, "picture.png", second), 409)["message"]
+    assert db.execute("SELECT COUNT(*) FROM page_revisions WHERE page_id=1").fetchone() == (2,)
+
+    # Acquire the existing editor lease before uploading, then prove it can
+    # still be consumed to save the draft. No reload or replacement is needed.
+    editing = text(expect(request("/~modifica" + PAGE, session=RAW_USER), 200))
+    assert 'id="image-dialog"' in editing and 'id="image-attachment"' in editing
+    edit_csrf = re.search(r'data-csrf="([a-f0-9]{64})"', editing).group(1)
+    payload = {"page_id": 1, "base_revision": 2, "csrf": edit_csrf}
+    headers = {"Content-Type": "application/json"}
+    lease = json.loads(expect(request("/~blocco/acquisisci", "POST",
+        json.dumps(payload), headers, RAW_USER), 200)[2])
+    published = api(upload(api_path, RAW_USER, token, "editor.png", second), 201)
+    editor_url = published["url"]
+    assert published["file_name"] == "editor.png"
+    assert expect(request(editor_url), 200)[2] == second
+    assert db.execute("SELECT COUNT(*) FROM page_revisions WHERE page_id=1").fetchone() == (3,)
+    assert db.execute("SELECT markdown FROM pages WHERE id=1").fetchone() == ("",)
+    listed_json = api(request(api_path, session=RAW_USER))
+    assert {item["url"] for item in listed_json["attachments"]} == {url, editor_url}
+    assert key not in json.dumps(listed_json)
+    new = text(expect(request("/~nuova", session=RAW_USER), 200))
+    assert 'id="image-dialog"' in new and 'id="image-attachment"' not in new
+    print("PASS: editor JSON listing, scoped CSRF, validation, upload, revision, and creation form")
+
     # Attachments are usable directly in BOTH markup forms with alignment/width.
-    markdown = f'![Screenshot]({url})\n\n<div align="center">\n  <img src="{url}" width="400">\n</div>'
-    db.execute("UPDATE pages SET markdown=? WHERE id=1", (markdown,))
-    db.commit()
+    markdown = f'![Screenshot]({editor_url})\n\n<div align="center">\n  <img src="{editor_url}" width="400" class="img-shadow" alt="Schermata">\n</div>'
+    payload.update(path=PAGE.lstrip("/"), token=lease["token"], markdown=markdown, comment="Inserita immagine")
+    expect(request("/~modifica" + PAGE, "POST", json.dumps(payload), headers, RAW_USER), 200)
+    assert db.execute("SELECT markdown FROM pages WHERE id=1").fetchone() == (markdown,)
+    assert db.execute("SELECT revision_kind FROM page_revisions WHERE page_id=1 AND revision_number=4").fetchone() == ("content",)
+    assert db.execute("SELECT COUNT(*) FROM page_edit_locks WHERE page_id=1").fetchone() == (0,)
     rendered = text(expect(request(PAGE), 200))
-    assert rendered.count(f'src="{url}"') == 2, rendered
+    assert rendered.count(f'src="{editor_url}"') == 2, rendered
     assert 'align="center"' in rendered and 'width="400"' in rendered
-    assert 'alt="Screenshot"' in rendered
+    assert 'alt="Screenshot"' in rendered and 'class="img-shadow"' in rendered
+    assert 'alt="Schermata"' in rendered
     assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-    print("PASS: same attachment renders with Markdown and HTML width/alignment")
+    print("PASS: open editor lease survives upload, save caches Markdown and HTML with optional shadow")
 
 
 def main():

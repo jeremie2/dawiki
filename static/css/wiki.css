@@ -590,3 +590,22 @@ button {
     .attachment-url-controls { flex-wrap: wrap; }
     .attachment-url-controls input { flex-basis: 100%; }
 }
+
+/* Leave a little breathing room around guide images, including the preview.
+   The more specific attachment-list thumbnail rule keeps its zero margin. */
+.wiki-content img,
+#preview img {
+    margin: 10px;
+}
+
+/* Optional image shadow: identical rendering in the guide and editor preview. */
+.wiki-content img.img-shadow,
+#preview img.img-shadow {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .6);
+}
+@media (prefers-color-scheme: light) {
+    .wiki-content img.img-shadow,
+    #preview img.img-shadow {
+        box-shadow: 0 4px 12px rgba(0, 0, 0, .25);
+    }
+}

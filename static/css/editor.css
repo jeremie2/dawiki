@@ -420,3 +420,105 @@
         color: #666;
     }
 }
+
+/* Image insertion: compact modal, without leaving the editing draft. */
+.editor-image-dialog {
+    width: min(660px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: 20px;
+    overflow-y: auto;
+    color: var(--panel-text);
+    background: var(--panel-background);
+    border: 1px solid var(--panel-accent);
+    border-radius: 10px;
+    color-scheme: dark;
+    font-size: 16px;
+}
+.editor-image-dialog::backdrop { background: rgba(0, 0, 0, .65); }
+.editor-image-dialog h2 { font-size: 1.3em; margin: 0 0 16px; }
+.editor-image-dialog label { display: block; margin-bottom: 4px; }
+.editor-image-dialog input:not([type=checkbox]),
+.editor-image-dialog select {
+    min-width: 0;
+    width: 100%;
+    padding: 8px;
+    font: inherit;
+    border: 1px solid #888;
+    border-radius: 5px;
+    background: #151515;
+    color: #e1e1e1;
+}
+.editor-image-dialog input[type=file]::file-selector-button {
+    margin-right: 8px;
+    padding: 5px 10px;
+    font: inherit;
+    cursor: pointer;
+}
+.editor-image-attachments {
+    display: grid;
+    gap: 8px;
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid #777;
+}
+.editor-image-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+.editor-image-row > :first-child { flex: 1 1 240px; }
+.editor-image-row button { flex: none; }
+.editor-image-fields { display: grid; gap: 6px; }
+.editor-image-fields > label:not(:first-child) { margin-top: 6px; }
+.editor-image-settings {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    align-items: end;
+    margin-top: 8px;
+}
+.editor-image-settings[hidden] { display: none; }
+.editor-image-dialog .editor-image-shadow {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: 8px;
+}
+.editor-image-hint { line-height: 1.45; font-size: 15px; overflow-wrap: anywhere; }
+#image-status { margin-top: 12px; }
+.editor-image-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.editor-image-dialog :disabled { opacity: .6; cursor: not-allowed; }
+
+/* Follow the wiki's light theme without changing the other editor panels. */
+@media (prefers-color-scheme: light) {
+    .editor-image-dialog {
+        color-scheme: light;
+        color: #333;
+        background: #f0f0f0;
+        border-color: #cc5826;
+    }
+    .editor-image-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+    .editor-image-dialog input:not([type=checkbox]),
+    .editor-image-dialog select {
+        background: #fcfcfc;
+        color: #333;
+        border-color: #888;
+    }
+    .editor-image-dialog input::placeholder { color: #666; }
+    .editor-image-dialog .diff-submit,
+    .editor-image-dialog input[type=file]::file-selector-button {
+        background: #f6f5f5;
+        color: #333;
+        border: 1px solid #cc5826;
+        border-radius: 6px;
+    }
+    .editor-image-dialog .diff-submit:focus-visible,
+    .editor-image-dialog input:focus-visible,
+    .editor-image-dialog select:focus-visible {
+        outline: 2px solid #b65020;
+        outline-offset: 2px;
+    }
+    .editor-image-attachments { border-bottom-color: #aaa; }
+}

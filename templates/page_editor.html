@@ -20,6 +20,7 @@
     <script src="/static/js/editor_metadata.js" defer></script>
     <script src="/static/js/edit_lock.js" defer></script>
     <script src="/static/js/editor_n_buttons.js" defer></script>
+    <script src="/static/js/editor_images.js" defer></script>
 {% endblock head %}
 
 {% block content %}
@@ -88,8 +89,62 @@
     <button type="button" id="btn-quote" {% if mode == "edit" %}disabled{% endif %} title="Citazione"><b>"</b> <b>"</b></button>
     <button type="button" id="btn-anchor" {% if mode == "edit" %}disabled{% endif %} title="Anchor">⚓</button>
     <button type="button" id="btn-table" {% if mode == "edit" %}disabled{% endif %} title="Tabella">🪟</button>
-    <button type="button" id="btn-img" {% if mode == "edit" %}disabled{% endif %} title="Immagine">🖼️</button>
+    <button type="button" id="btn-img" aria-haspopup="dialog" {% if mode == "edit" %}disabled{% endif %} title="Immagine">🖼️</button>
 </div>
+
+<dialog id="image-dialog" class="editor-image-dialog" aria-labelledby="image-dialog-title">
+    <h2 id="image-dialog-title">Inserisci immagine</h2>
+    {% if mode == "edit" %}
+    <section class="editor-image-attachments" aria-label="Allegati della pagina">
+        <label for="image-attachment">Allegati di questa pagina</label>
+        <div class="editor-image-row">
+            <select id="image-attachment" disabled>
+                <option value="">Caricamento elenco…</option>
+            </select>
+            <button type="button" class="diff-submit" id="image-refresh">Aggiorna elenco</button>
+        </div>
+        <div class="editor-image-row">
+            <input id="image-file" type="file" accept=".png,.jpg,.jpeg,.gif,.webp" aria-label="Nuova immagine" disabled>
+            <button type="button" class="diff-submit" id="image-upload" disabled>Carica</button>
+        </div>
+        <p id="image-upload-hint" class="editor-image-hint">Il file caricato viene salvato subito tra gli allegati, anche se annulli la modifica della pagina.</p>
+    </section>
+    {% else %}
+    <p class="editor-image-hint">Salva prima la nuova pagina per poter caricare i suoi allegati. Puoi già inserire un URL esistente.</p>
+    {% endif %}
+    <div class="editor-image-fields">
+        <label for="image-src">URL dell'immagine</label>
+        <input id="image-src" type="text" placeholder="/~media/123/immagine.png" spellcheck="false" autocomplete="off">
+        <label for="image-alt">Testo alternativo (facoltativo)</label>
+        <input id="image-alt" type="text" placeholder="Descrizione dell'immagine">
+        <label for="image-format">Sintassi</label>
+        <select id="image-format">
+            <option value="html">HTML</option>
+            <option value="markdown">Markdown</option>
+        </select>
+        <div id="image-html-options" class="editor-image-settings">
+            <div>
+                <label for="image-width">Larghezza (px)</label>
+                <input id="image-width" type="number" min="1" max="8192" step="1" value="400" placeholder="Originale">
+            </div>
+            <div>
+                <label for="image-align">Allineamento</label>
+                <select id="image-align">
+                    <option value="center">Centro</option>
+                    <option value="left">Sinistra</option>
+                    <option value="right">Destra</option>
+                    <option value="">Nessuno</option>
+                </select>
+            </div>
+            <label class="editor-image-shadow"><input id="image-shadow" type="checkbox"> Applica ombra</label>
+        </div>
+    </div>
+    <p id="image-status" class="editor-image-hint" role="status" aria-live="polite"></p>
+    <div class="editor-image-actions">
+        <button type="button" class="diff-submit" id="image-cancel">Annulla</button>
+        <button type="button" class="diff-submit" id="image-insert">Inserisci</button>
+    </div>
+</dialog>
 
 <div id="editor-wrapper" class="editor-container split-view">
     <textarea
@@ -104,6 +159,8 @@
         <div id="preview"></div>
     </div>
 </div>
+
+
 
 <section id="guide-metadata" class="editor-metadata" aria-label="Informazioni sulla guida">
     <fieldset class="metadata-release-field">
