@@ -40,6 +40,9 @@
 
     <section aria-labelledby="attachment-list-heading">
         <h2 id="attachment-list-heading">Immagini allegate</h2>
+        {% if not reference_index_complete %}
+            <p class="attachment-message attachment-error" role="status">L'indice dei riferimenti non è ancora completo. Gli utilizzi mostrati sono parziali; occorre rigenerare la cache delle pagine.</p>
+        {% endif %}
         {% if attachments | length == 0 %}
             <p>Nessun allegato presente.</p>
         {% else %}
@@ -53,6 +56,18 @@
                     <div class="attachment-info">
                         <a class="attachment-name" href="{{ file.url }}">{{ file.file_name }}</a>
                         <p class="attachment-hint">{{ file.size_label }} · <time data-relative-date datetime="{{ file.uploaded_at | replace(from=" ", to="T") }}Z" title="{{ file.uploaded_at }} (UTC)">{{ file.uploaded_at }} (UTC)</time></p>
+                        {% if file.used_by | length > 0 %}
+                            <p class="attachment-hint">Utilizzata in:</p>
+                            <ul class="attachment-usage">
+                            {% for usage in file.used_by %}
+                                <li><a href="{{ usage.url }}">{{ usage.path }}</a>{% if usage.this_page %} (questa pagina){% endif %}</li>
+                            {% endfor %}
+                            </ul>
+                        {% elif reference_index_complete %}
+                            <p class="attachment-hint">Nessun riferimento locale rilevato.</p>
+                        {% else %}
+                            <p class="attachment-hint">Nessun riferimento verificato finora.</p>
+                        {% endif %}
                     </div>
                     <div class="attachment-details">
                         <label for="attachment-url-{{ loop.index }}">URL dell'immagine</label>

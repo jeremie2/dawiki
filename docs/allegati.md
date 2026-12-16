@@ -1,4 +1,4 @@
-# Allegati — modello dati, storage, pubblicazione, vista ed editor (Step 2, 3A, 3B, 4A e 4B)
+# Allegati — modello dati, storage, pubblicazione, vista ed editor (Step 2, 3A, 3B, 4A, 4B e 4C1)
 
 Branch `feature/attachments`. Decisioni concordate il 15 dicembre 2026.
 Lo Step 2 ha aggiunto schema, query di base e test. Lo Step 3A (vedi in fondo)
@@ -6,9 +6,9 @@ introduce lo storage e la lettura HTTP pubblica. Lo Step 3B aggiunge
 la validazione e la pubblicazione transazionale, inclusa la sovrascrittura
 conservativa. Lo Step 4A collega il caricamento di nuovi file alla
 vista di servizio pubblica. Lo Step 4B integra il caricamento e
-l'inserimento delle immagini nell'editor. Il tracciamento dei riferimenti,
-la conferma di sovrascrittura e le funzioni esplicite del cestino restano
-negli step successivi.
+l'inserimento delle immagini nell'editor. Lo Step 4C1 traccia i riferimenti
+delle guide correnti. La conferma di sovrascrittura e le funzioni esplicite
+del cestino restano negli step successivi.
 
 ## Identità, proprietà e utilizzo
 
@@ -575,3 +575,93 @@ l'inserimento HTML con e senza ombra in entrambi i temi e la sintassi
 Markdown. Controllare che la revisione del caricamento preceda quella
 dell'eventuale salvataggio del contenuto. Provare anche un nome duplicato,
 la chiusura senza inserimento e la creazione di una nuova pagina.
+
+## Step 4C1 — Indice dei riferimenti correnti (16 dicembre 2026)
+
+La pagina Allegati elenca per ogni file attivo le pagine che lo usano,
+con link alla guida e indicazione «questa pagina» se anche la proprietaria
+lo usa. Se il file non ha riferimenti locali, lo segnala esplicitamente.
+Non è necessario che il file appartenga alla pagina che lo utilizza.
+
+### Estrazione e aggiornamento
+
+Il modulo `attachment_refs.rs` ispeziona l'HTML finale sanificato con
+Ammonia, il parser HTML5 già incluso nel progetto, senza usare espressioni
+regolari sul Markdown. Vengono raccolti `img[src]` (anche da Markdown)
+e `a[href]` (link diretto al file). Codice esemplificativo, commenti,
+attributi non pertinenti, testo semplice e URL di server esterni non
+contano come utilizzi. Gli URL gestiti sono quelli locali portabili
+generati dall'editor e dalla vista Allegati:
+
+```markdown
+![Schermata](/~media/123/immagine.png)
+[Scarica](/~media/123/immagine.png)
+```
+
+```html
+<img src="/~media/123/immagine.png" width="400">
+```
+
+ID e nome sono decodificati una sola volta e validati secondo le regole
+del resolver. Query string e frammenti non distinguono nuove identità.
+Un ID sconosciuto o un nome valido ma inesatto resta tracciato, così
+la destinazione mancante può essere rilevata. Gli URL assoluti (anche
+quelli assoluti verso lo stesso host) e quelli relativi alla directory
+della guida non sono considerati riferimenti gestiti: usare l'URL
+`/~media/...` copiato dal wiki, che resta invariato anche al cambio di
+dominio o di percorso della guida.
+
+Il set è deduplicato per (pagina utilizzatrice, ID, nome). Creazione,
+salvataggio con modifiche e ripristino aggiornano contenuto, cache,
+riferimenti e revisione nella medesima transazione SQLite. Le revisioni
+storiche non alimentano l'indice; non è il numero di occorrenze nel testo
+ma il numero di pagine correnti. I caricamenti senza modifiche al
+contenuto non cambiano l'indice. I normali salvataggi senza modifiche
+continuano a non creare una revisione.
+
+### Passaggio alla versione 2 del renderer/cache
+
+Nessuna nuova migrazione o dipendenza Cargo. La tabella
+`attachment_references` esiste già dallo Step 2. `render_version` ora
+certifica il bundle derivato HTML, TOC e riferimenti. La versione 2
+rende obsolete le precedenti cache in versione 1, anche quando il loro
+HTML non è cambiato. Prima di collaudare la vista, a server fermo e
+dopo il backup del database:
+
+```bash
+cargo run --release --locked -- --rebuild-render-cache
+```
+
+Ogni pagina è rigenerata e il suo insieme di riferimenti sostituito
+nella stessa transazione; in caso di errore nessuno dei due cambiamenti
+parziali viene pubblicato. Il comando non scrive revisioni, timestamp
+editoriali o file fisici. È ripetibile e `--force` può riparare anche
+un indice in versione 2 modificato fuori dall'applicazione.
+
+Finché esistono pagine con cache assente/obsoleta, l'elenco dichiara
+esplicitamente che l'indice è parziale e mostra soltanto gli utilizzi
+delle pagine già aggiornate. Il JSON restituisce
+`reference_index_complete` e, per ogni file, `used_by`. Queste informazioni
+saranno necessarie per le future conferme di sovrascrittura/cestinazione:
+prima di operazioni distruttive occorrerà verificare che l'indice sia
+completo e ricontrollare gli utilizzi nella transazione di pubblicazione.
+
+### Collaudo
+
+```bash
+cargo check --locked
+cargo test --locked
+cargo run --release --locked -- --rebuild-render-cache
+sqlite3 wiki-attachments.db "SELECT render_version,count(*) FROM pages GROUP BY render_version;"
+sqlite3 wiki-attachments.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+cargo build --locked
+python3 tests/attachments_http.py
+python3 tests/render_cache_cli.py wiki-attachments.db
+```
+
+I test HTTP e CLI vanno eseguiti con il server normale fermo. Il test CLI
+usa una copia temporanea, non modifica il database indicato. Provare
+manualmente un allegato usato nella pagina proprietaria e in un'altra
+guida, quindi togliere il riferimento in una delle due e controllare la
+lista. La sostituzione di un file omonimo è ancora disabilitata fino allo
+Step 4C2.

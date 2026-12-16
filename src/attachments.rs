@@ -97,6 +97,45 @@ pub async fn pages_using(
     .await
 }
 
+/// Whether every current page has the complete derived bundle for this
+/// renderer/index version. Do not equate an incomplete index with no usage.
+pub async fn reference_index_complete(
+    connection: &mut SqliteConnection,
+    render_version: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM pages
+            WHERE render_version IS NOT ? OR html IS NULL OR toc_html IS NULL
+         )",
+    )
+    .bind(render_version)
+    .fetch_one(connection)
+    .await
+}
+
+/// All VERIFIED referring pages for the owner's active files, in one query.
+/// The completeness check and this query must share the same read snapshot.
+pub async fn verified_owned_usage(
+    connection: &mut SqliteConnection,
+    owner_page_id: i64,
+    render_version: i64,
+) -> Result<Vec<(i64, i64, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.id, p.id, p.path
+         FROM attachments a
+         JOIN attachment_references r ON r.attachment_id = a.id AND r.file_name = a.file_name
+         JOIN pages p ON p.id = r.page_id
+         WHERE a.owner_page_id = ? AND a.active_storage_key IS NOT NULL
+           AND p.render_version = ? AND p.html IS NOT NULL AND p.toc_html IS NOT NULL
+         ORDER BY a.id, p.path",
+    )
+    .bind(owner_page_id)
+    .bind(render_version)
+    .fetch_all(connection)
+    .await
+}
+
 /// Returns all current references with whether a metadata record is active.
 /// An unknown target, an inaccurate filename and an inactive identity are
 /// missing. Physical file existence will be checked by the serving layer.

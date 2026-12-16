@@ -1,7 +1,7 @@
 //! Page attachments: public list and authenticated, bounded first upload.
 //! The editor shares these routes via the explicit JSON format.
 //! Replacement is intentionally not exposed until dependency tracking is wired.
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Multipart, Path, Query, State, multipart::MultipartError},
@@ -19,6 +19,7 @@ use crate::{
     error::AppError,
     media_storage::{self, MediaStorage},
     page_path::normalize_page_path,
+    render_cache::RENDER_VERSION,
 };
 
 use super::{
@@ -44,6 +45,14 @@ struct AttachmentItem {
     url: String,
     size_label: String,
     uploaded_at: String,
+    used_by: Vec<UsagePage>,
+}
+
+#[derive(Serialize)]
+struct UsagePage {
+    path: String,
+    url: String,
+    this_page: bool,
 }
 
 #[derive(Deserialize)]
@@ -100,9 +109,23 @@ async fn render_list(
     let page = owner(state, path).await?;
     let user = current_user(state, headers).await?;
     let can_upload = may_upload(&page, user.as_ref());
-    let mut connection = state.database.acquire().await?;
-    let files = attachments::list_owned(&mut connection, page.id).await?;
-    drop(connection);
+    // Files, usage and completeness must describe the same SQLite snapshot.
+    let mut tx = state.database.begin().await?;
+    let files = attachments::list_owned(&mut *tx, page.id).await?;
+    let reference_index_complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
+    let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
+    for (attachment_id, page_id, using_path) in
+        attachments::verified_owned_usage(&mut *tx, page.id, RENDER_VERSION).await?
+    {
+        let mut url = url::Url::parse("http://localhost/").expect("constant URL");
+        url.set_path(&format!("/{using_path}"));
+        usage.entry(attachment_id).or_default().push(UsagePage {
+            path: using_path,
+            url: url.path().to_owned(),
+            this_page: page_id == page.id,
+        });
+    }
+    tx.commit().await?;
     // Never expose storage keys or inactive/trash files through template data.
     let items = files.into_iter().filter_map(|file| {
         if file.active_storage_key.is_none() || media_storage::media_type(&file.file_name).is_none() {
@@ -115,6 +138,7 @@ async fn render_list(
             url,
             size_label: size_label(size),
             uploaded_at: file.active_uploaded_at?,
+            used_by: usage.remove(&file.id).unwrap_or_default(),
         })
     }).collect::<Vec<_>>();
 
@@ -127,6 +151,7 @@ async fn render_list(
     if json_format {
         return Ok(no_store(Json(serde_json::json!({
             "attachments": items,
+            "reference_index_complete": reference_index_complete,
             "can_upload": can_upload,
             "csrf": csrf,
             "max_upload_bytes": storage.max_upload_bytes(),
@@ -143,6 +168,7 @@ async fn render_list(
     context.insert("can_upload", &can_upload);
     context.insert("attachments_url", &service_url(path));
     context.insert("attachments", &items);
+    context.insert("reference_index_complete", &reference_index_complete);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
     context.insert("uploaded", &notice);
     if let Some(csrf) = csrf {

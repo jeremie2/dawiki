@@ -640,6 +640,7 @@ pub async fn create_page(
                 let metadata = input.validate(&mut *tx).await?;
                 page_metadata::replace_current(&mut tx, page_id, &metadata).await?;
             }
+            prepared.sync_attachment_references(&mut tx, page_id).await?;
             revision_store::append_revision(&mut tx, page_id, user.id, comment).await?;
             tx.commit().await?;
             Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())

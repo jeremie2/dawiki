@@ -6,6 +6,14 @@ sanificati della sola pagina corrente, mantenendo Markdown canonico.
 Lo storico delle revisioni continua a contenere solo il Markdown
 (e i metadati già previsti). Il normale rendering storico resta dinamico.
 
+**Aggiornamento Step 4C1 degli allegati (16 dicembre 2026):** la versione
+corrente è 2. Il bundle derivato include anche `attachment_references`,
+aggiornato atomicamente insieme a HTML e TOC. Il comando di rigenerazione
+ricostruisce anche l'indice degli utilizzi, senza alterare dati editoriali.
+I numeri 1 nei precedenti esempi storici si riferiscono alla prima
+implementazione. Per i test attuali usare la versione 2 e seguire
+`docs/allegati.md`.
+
 ## Step 1 — Schema della cache
 
 La migrazione `20261209100000_add_render_cache.sql` aggiunge a `pages`:

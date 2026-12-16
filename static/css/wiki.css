@@ -561,6 +561,13 @@ button {
 .attachment-details { grid-column: 1 / -1; }
 .attachment-name { font-weight: bold; }
 .attachment-info .attachment-hint { margin: 4px 0 0; }
+.attachments-page .attachment-usage {
+    margin: 4px 0 0;
+    padding-left: 1.3em;
+    font-size: 15px;
+    line-height: 1.5;
+}
+
 .attachment-url-controls input {
     flex: 1 1 0;
     width: 100%;

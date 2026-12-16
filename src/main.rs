@@ -1,6 +1,7 @@
 mod app_state;
-#[allow(dead_code)] // Attachment routes and reference integration come in later steps.
+#[allow(dead_code)] // Trash and confirmation queries come in later steps.
 mod attachments;
+mod attachment_refs;
 #[allow(dead_code)] // Replacement confirmation and some result fields are wired in later steps.
 mod attachment_publication;
 mod edit_locks;

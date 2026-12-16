@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlencode
 
 from media_http import png
 
@@ -231,6 +232,65 @@ def case(db, storage):
     assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     print("PASS: open editor lease survives upload, save caches Markdown and HTML with optional shadow")
+
+    # The current content, not the historical copies, drives reverse references.
+    owner_refs = db.execute("""SELECT attachment_id,file_name FROM attachment_references
+        WHERE page_id=1 ORDER BY attachment_id""").fetchall()
+    editor_id = int(editor_url.split("/")[2])
+    assert owner_refs == [(editor_id, "editor.png")], owner_refs
+    partial = api(request(api_path))
+    assert partial["reference_index_complete"] is False
+    assert "indice dei riferimenti non è ancora completo" in text(expect(request(LIST), 200))
+    assert "Nessun riferimento locale rilevato." not in text(expect(request(LIST), 200))
+
+    # These three fixtures were created directly via SQL and have empty sources.
+    # Seed their known-empty derived bundle to model a fully rebuilt test wiki.
+    db.execute("""UPDATE pages SET html='',toc_html='',render_version=2
+        WHERE id IN (2,3,4) AND markdown=''""")
+    db.commit()
+
+    guide = "/GuideCondivisa"
+    created = {"path": guide[1:],
+        "markdown": f'![Uno]({editor_url})\n\n<img src="{editor_url}?v=2">\n\n[File]({editor_url})\n\n![Missing](/~media/99999/missing.png)',
+        "comment": "Usa allegato di Amd"}
+    expect(request("/~nuova", "POST", json.dumps(created), headers, RAW_USER), 200)
+    guide_id = db.execute("SELECT id FROM pages WHERE path=?", (guide[1:],)).fetchone()[0]
+    rows = db.execute("""SELECT attachment_id,file_name FROM attachment_references
+        WHERE page_id=? ORDER BY attachment_id""", (guide_id,)).fetchall()
+    assert rows == [(editor_id, "editor.png"), (99999, "missing.png")], rows
+
+    def usage():
+        listing = api(request(api_path))
+        assert listing["reference_index_complete"] is True
+        item = next(f for f in listing["attachments"] if f["url"] == editor_url)
+        return {(u["path"], u["this_page"]) for u in item["used_by"]}
+
+    assert usage() == {(PAGE[1:], True), (guide[1:], False)}
+    html = text(expect(request(LIST), 200))
+    assert 'href="/GuideCondivisa"' in html and "(questa pagina)" in html
+    assert "Nessun riferimento locale rilevato." in html  # the unused picture.png
+
+    # Change current source, not historical snapshots; then restore revision 1.
+    edit = text(expect(request("/~modifica" + guide, session=RAW_USER), 200))
+    csrf = re.search(r'data-csrf="([a-f0-9]{64})"', edit).group(1)
+    guard = {"page_id": guide_id, "base_revision": 1, "csrf": csrf}
+    lease = json.loads(expect(request("/~blocco/acquisisci", "POST",
+        json.dumps(guard), headers, RAW_USER), 200)[2])
+    guard.update(token=lease["token"], markdown="Nessuna immagine", comment="Rimosso riferimento")
+    expect(request("/~modifica" + guide, "POST", json.dumps(guard), headers, RAW_USER), 200)
+    assert usage() == {(PAGE[1:], True)}
+    assert db.execute("SELECT count(*) FROM attachment_references WHERE page_id=?", (guide_id,)).fetchone() == (0,)
+
+    restore_path = "/~ripristina/1" + guide
+    restore = text(expect(request(restore_path, session=RAW_USER), 200))
+    csrf = re.search(r'name="csrf"\s+value="([a-f0-9]{64})"', restore).group(1)
+    form = urlencode({"page_id": guide_id, "expected_revision": 2, "csrf": csrf, "comment": ""})
+    expect(request(restore_path, "POST", form,
+        {"Content-Type": "application/x-www-form-urlencoded"}, RAW_USER), 303)
+    assert usage() == {(PAGE[1:], True), (guide[1:], False)}
+    assert db.execute("SELECT count(*) FROM attachment_references WHERE page_id=?", (guide_id,)).fetchone() == (2,)
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    print("PASS: verified usage list, incomplete index notice, create/edit/restore, deduplication and missing links")
 
 
 def main():

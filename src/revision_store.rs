@@ -118,6 +118,7 @@ pub async fn update_snapshot(
         page_metadata::replace_current(tx, page_id, value).await?;
     }
 
+    prepared.sync_attachment_references(tx, page_id).await?;
     append_revision(tx, page_id, author_id, comment).await?;
     Ok(true)
 }
