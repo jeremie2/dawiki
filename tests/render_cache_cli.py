@@ -23,6 +23,8 @@ def editorial_snapshot(db):
     for (table,) in db.execute(
         "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
     ):
+        if table == "attachment_references":
+            continue  # Derived alongside HTML/TOC; checked separately below.
         cols = [
             quoted(row[1]) for row in db.execute(f"PRAGMA table_info({quoted(table)})")
             if not (table == "pages" and row[1] in CACHE_COLUMNS)
@@ -40,6 +42,11 @@ def cache_snapshot(db):
             "SELECT id,html,toc_html,render_version FROM pages ORDER BY id"
         )
     }
+
+
+def reference_snapshot(db):
+    return db.execute("""SELECT page_id,attachment_id,file_name FROM attachment_references
+        ORDER BY page_id,attachment_id,file_name""").fetchall()
 
 
 def assert_integrity(db):
@@ -82,6 +89,7 @@ def check(binary, original, version):
             assert_integrity(db)
             before = editorial_snapshot(db)
             original_cache = cache_snapshot(db)
+            original_refs = reference_snapshot(db)
             assert len(original_cache) >= 2, "Use a development DB with at least two pages."
             assert all(
                 html is not None and toc is not None and ver == version
@@ -92,6 +100,7 @@ def check(binary, original, version):
         with closing(sqlite3.connect(copy)) as db:
             assert editorial_snapshot(db) == before
             assert cache_snapshot(db) == original_cache
+            assert reference_snapshot(db) == original_refs
         print("PASS: CLI idempotence on a fully cached database")
 
         # Only the temporary copy receives simulated missing and obsolete caches.
@@ -107,16 +116,21 @@ def check(binary, original, version):
         with closing(sqlite3.connect(copy)) as db:
             assert editorial_snapshot(db) == before
             assert cache_snapshot(db) == original_cache
+            assert reference_snapshot(db) == original_refs
         print("PASS: missing/obsolete caches rebuilt to identical bytes")
 
         # Force repairs even a same-version cache (synthetic corruption).
         with closing(sqlite3.connect(copy)) as db:
             db.execute("UPDATE pages SET html='<p>MARKER</p>' WHERE id=?", (ids[0],))
+            # Deliberately corrupt the derived usage index too.
+            db.execute("DELETE FROM attachment_references WHERE page_id=?", (ids[0],))
+            db.execute("INSERT INTO attachment_references VALUES(?,999999,'marker.png')", (ids[0],))
             db.commit()
         run_rebuild(binary, copy, version, expected=len(ids), force=True)
         with closing(sqlite3.connect(copy)) as db:
             assert editorial_snapshot(db) == before
             assert cache_snapshot(db) == original_cache
+            assert reference_snapshot(db) == original_refs
             assert_integrity(db)
         print(f"PASS: force rebuild ({len(ids)} pages), same HTML/TOC and all editorial data")
         print("PASS: database integrity and foreign keys; original DB unchanged by this test")
@@ -126,7 +140,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path, help="fully cached development database")
     parser.add_argument("--binary", type=Path, default=Path("target/release/dawiki"))
-    parser.add_argument("--version", type=int, default=1)
+    parser.add_argument("--version", type=int, default=2)
     args = parser.parse_args()
     original = args.database.resolve(strict=True)
     binary = args.binary.resolve(strict=True)

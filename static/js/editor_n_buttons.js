@@ -10,7 +10,8 @@ const preview = document.getElementById('preview');
 
 // Preview stays in the browser; the server renders published pages independently.
 function updatePreview() {
-    preview.innerHTML = renderWikiPreview(markdownInput.value);
+    // Sanitize before attaching any markup to the live DOM.
+    preview.innerHTML = DOMPurify.sanitize(renderWikiPreview(markdownInput.value));
 
     generateTableOfContents(preview);
 
@@ -30,11 +31,14 @@ function execInsert(newText, start, end) {
   if (markdownInput.readOnly) return;
   markdownInput.setSelectionRange(start, end);
   try {
-    document.execCommand('insertText', false, newText);
+    if (document.execCommand('insertText', false, newText)) return;
   } catch (e) {
-    const text = markdownInput.value;
-    markdownInput.value = text.substring(0, start) + newText + text.substring(end);
+    // Fall back when the browser does not support insertText.
   }
+  const text = markdownInput.value;
+  markdownInput.value = text.substring(0, start) + newText + text.substring(end);
+  markdownInput.setSelectionRange(start + newText.length, start + newText.length);
+  markdownInput.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 // :::::::::::::::::::::: SYMMETRICAL SYMBOLS (bold, italic, tt...)
@@ -212,20 +216,6 @@ document.getElementById('btn-link').addEventListener('click', () => {
 
 document.getElementById('btn-anchor').addEventListener('click', () => insertMarkdown('', '<a id="nome_anchor"></a>', ''));
 
-document.getElementById('btn-img').addEventListener('click', () => {
-    markdownInput.focus();
-    const start = markdownInput.selectionStart;
-    const end = markdownInput.selectionEnd;
-    
-    const template = '\n<div align="center">\n  <img src="img.png" width="400">\n</div>\n';
-    execInsert(template, start, end);
-    
-    // The `img.png` string will be immediately selected to
-    // change it quickly. 
-    const offsetStart = start + 34;
-    markdownInput.setSelectionRange(offsetStart, offsetStart + 7);
-    updatePreview();
-});
 document.getElementById('btn-table').addEventListener('click', () => {
   const template = '\n| Header 1 | Header 2 | Header 3 |\n| :---     | :---:    | ---:     |\n| Cella    | Cella    | Cella    |\n';
   easyInsert(template);

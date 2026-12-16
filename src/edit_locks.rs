@@ -35,7 +35,8 @@ fn expiration_modifier() -> String {
 }
 
 // The INSERT and replacement of an expired lease are one SQLite statement.
-// A stale editor cannot acquire a fresh lease for an obsolete revision.
+// A stale editor cannot acquire a fresh lease after a content revision.
+// Attachment-only revisions do not make an otherwise valid lease stale.
 const ACQUIRE_SQL: &str = "
     INSERT INTO page_edit_locks
         (page_id, user_id, lock_token_hash, base_revision, expires_at)
@@ -44,7 +45,13 @@ const ACQUIRE_SQL: &str = "
     JOIN users u ON u.id = ?
     WHERE p.id = ?
       AND (p.is_protected = 0 OR u.role IN ('staff', 'admin'))
-      AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) = ?
+      AND EXISTS (
+          SELECT 1 FROM page_revisions WHERE page_id = p.id AND revision_number = ?
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM page_revisions
+          WHERE page_id = p.id AND revision_number > ? AND revision_kind = 'content'
+      )
     ON CONFLICT(page_id) DO UPDATE SET
         user_id = excluded.user_id,
         lock_token_hash = excluded.lock_token_hash,
@@ -71,6 +78,7 @@ pub async fn acquire(
         .bind(user_id)
         .bind(page_id)
         .bind(base_revision)
+        .bind(base_revision)
         .fetch_optional(connection)
         .await?;
 
@@ -86,9 +94,16 @@ const RENEW_SQL: &str = "
     SET expires_at = datetime('now', ?)
     WHERE page_id = ? AND user_id = ? AND lock_token_hash = ?
       AND expires_at > CURRENT_TIMESTAMP
-      AND base_revision = (
-          SELECT MAX(revision_number) FROM page_revisions
+      AND EXISTS (
+          SELECT 1 FROM page_revisions
           WHERE page_id = page_edit_locks.page_id
+            AND revision_number = page_edit_locks.base_revision
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM page_revisions
+          WHERE page_id = page_edit_locks.page_id
+            AND revision_number > page_edit_locks.base_revision
+            AND revision_kind = 'content'
       )
       AND EXISTS (
           SELECT 1 FROM pages p JOIN users u ON u.id = page_edit_locks.user_id
@@ -162,9 +177,16 @@ const CONSUME_SQL: &str = "
     DELETE FROM page_edit_locks
     WHERE page_id = ? AND user_id = ? AND lock_token_hash = ?
       AND base_revision = ? AND expires_at > CURRENT_TIMESTAMP
-      AND base_revision = (
-          SELECT MAX(revision_number) FROM page_revisions
+      AND EXISTS (
+          SELECT 1 FROM page_revisions
           WHERE page_id = page_edit_locks.page_id
+            AND revision_number = page_edit_locks.base_revision
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM page_revisions
+          WHERE page_id = page_edit_locks.page_id
+            AND revision_number > page_edit_locks.base_revision
+            AND revision_kind = 'content'
       )
       AND EXISTS (
           SELECT 1 FROM pages p JOIN users u ON u.id = page_edit_locks.user_id

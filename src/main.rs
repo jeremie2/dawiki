@@ -1,8 +1,15 @@
 mod app_state;
+#[allow(dead_code)] // Trash and confirmation queries come in later steps.
+mod attachments;
+mod attachment_refs;
+#[allow(dead_code)] // Replacement confirmation and some result fields are wired in later steps.
+mod attachment_publication;
+mod attachment_trash;
 mod edit_locks;
 mod error;
 mod html_sanitizer;
 mod markdown;
+mod media_storage;
 mod page_metadata;
 mod page_path;
 mod render_cache;
@@ -14,7 +21,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqliteSynchronous};
 use std::sync::Arc;
 use tera::Tera;
 use tower_http::services::ServeDir;
@@ -40,7 +47,12 @@ async fn main() {
     let database_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL non impostata");
 
-    let database = SqlitePool::connect(&database_url)
+    // The permanent-deletion marker must survive a crash before any blob
+    // can be unlinked. EXTRA also syncs the journal directory in DELETE mode.
+    let database_options = database_url.parse::<SqliteConnectOptions>()
+        .expect("DATABASE_URL non valido")
+        .synchronous(SqliteSynchronous::Extra);
+    let database = SqlitePool::connect_with(database_options)
         .await
         .expect("Impossibile connettersi al database");
 
@@ -75,6 +87,10 @@ async fn main() {
     let tera = Tera::new("templates/**/*")
         .expect("Errore nel caricamento dei template");
 
+    let media_storage = media_storage::MediaStorage::from_env()
+        .expect("Impossibile inizializzare lo storage degli allegati");
+
+    let attachment_body_limit = media_storage.max_upload_bytes() as usize + 64 * 1024;
     let state = Arc::new(AppState { database, tera });
 
     let static_files = ServeDir::new("static");
@@ -99,6 +115,20 @@ async fn main() {
         .route("/ModificheRecenti", get(routes::pages::view_recent_changes))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
+        .route("/~allegati/{*path}",
+            get(routes::page_attachments::show)
+                .post(routes::page_attachments::upload)
+                .route_layer(axum::extract::DefaultBodyLimit::max(attachment_body_limit))
+                .route_layer(axum::Extension(media_storage.clone())))
+        .route("/~gestione-allegati/{*path}",
+            get(routes::page_attachments::manage_show)
+                .post(routes::page_attachments::manage_apply)
+                .route_layer(axum::extract::DefaultBodyLimit::max(4096))
+                .route_layer(axum::Extension(media_storage.clone())))
+        .route("/~media-cestino/{id}",
+            get(routes::media::serve_trashed).layer(axum::Extension(media_storage.clone())))
+        .route("/~media/{id}/{file_name}",
+            get(routes::media::serve).layer(axum::Extension(media_storage)))
         .route("/{*path}", get(routes::pages::view_page))
         .nest_service("/static", static_files)
         .with_state(state);

@@ -2,9 +2,8 @@ use ammonia::Builder;
 
 use crate::error::AppError;
 
-/// Apply the HTML allowlist after rendering, including custom wiki fragments.
-/// This is not used for literal source display, which requires HTML escaping.
-pub fn sanitize_page_html(unsafe_html: &str) -> Result<String, AppError> {
+/// Shared allowlist for rendering and inspecting already-sanitized HTML.
+pub(crate) fn page_html_cleaner() -> Builder<'static> {
     let mut cleaner = Builder::default();
 
     cleaner
@@ -13,7 +12,13 @@ pub fn sanitize_page_html(unsafe_html: &str) -> Result<String, AppError> {
         .add_tag_attributes("a", ["target"])
         .add_tag_attributes("img", ["loading", "decoding"]);
 
-    Ok(cleaner.clean(unsafe_html).to_string())
+    cleaner
+}
+
+/// Apply the HTML allowlist after rendering, including custom wiki fragments.
+/// This is not used for literal source display, which requires HTML escaping.
+pub fn sanitize_page_html(unsafe_html: &str) -> Result<String, AppError> {
+    Ok(page_html_cleaner().clean(unsafe_html).to_string())
 }
 
 #[cfg(test)]
@@ -67,6 +72,18 @@ mod tests {
         let output = sanitize_page_html(input).unwrap();
 
         assert!(output.contains("target=\"_blank\""));
+    }
+
+    #[test]
+    fn keeps_optional_shadow_without_allowing_inline_style_or_events() {
+        let input = r#"<div align="center"><img src="/~media/12/test.png" width="400" class="img-shadow" style="position:fixed" onclick="alert(1)" alt="Test"></div>"#;
+        let output = sanitize_page_html(input).unwrap();
+        assert!(output.contains("class=\"img-shadow\""));
+        assert!(output.contains("src=\"/~media/12/test.png\""));
+        assert!(output.contains("align=\"center\""));
+        assert!(output.contains("width=\"400\""));
+        assert!(!output.contains("style="));
+        assert!(!output.contains("onclick="));
     }
 
     #[test]
