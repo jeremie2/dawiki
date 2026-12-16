@@ -4,6 +4,7 @@ mod attachments;
 mod attachment_refs;
 #[allow(dead_code)] // Replacement confirmation and some result fields are wired in later steps.
 mod attachment_publication;
+mod attachment_trash;
 mod edit_locks;
 mod error;
 mod html_sanitizer;
@@ -114,6 +115,13 @@ async fn main() {
                 .post(routes::page_attachments::upload)
                 .route_layer(axum::extract::DefaultBodyLimit::max(attachment_body_limit))
                 .route_layer(axum::Extension(media_storage.clone())))
+        .route("/~gestione-allegati/{*path}",
+            get(routes::page_attachments::manage_show)
+                .post(routes::page_attachments::manage_apply)
+                .route_layer(axum::extract::DefaultBodyLimit::max(4096))
+                .route_layer(axum::Extension(media_storage.clone())))
+        .route("/~media-cestino/{id}",
+            get(routes::media::serve_trashed).layer(axum::Extension(media_storage.clone())))
         .route("/~media/{id}/{file_name}",
             get(routes::media::serve).layer(axum::Extension(media_storage)))
         .route("/{*path}", get(routes::pages::view_page))

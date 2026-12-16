@@ -218,7 +218,7 @@ fn validate_image(file_name: &str, data: &[u8]) -> Result<&'static str, PublishE
 /// The route will resolve the authenticated actor; this check reads the current
 /// role from the database, rather than trusting a role from a request/form.
 /// Repeat inside the write transaction after potentially expensive decoding.
-async fn check_permission(
+pub(crate) async fn check_permission(
     connection: &mut SqliteConnection,
     page_id: i64,
     actor_id: i64,
@@ -310,6 +310,26 @@ async fn check_expected(
     }
 }
 
+/// Record an old active blob after its key has been freed by the same
+/// transaction. Used by overwrite, voluntary trash and restore/swap.
+pub(crate) async fn record_discarded(
+    tx: &mut Transaction<'_, Sqlite>,
+    old: &Attachment,
+    actor_id: i64,
+) -> Result<bool, PublishError> {
+    let Some(key) = &old.active_storage_key else { return Ok(false); };
+    let (Some(media_type), Some(size), Some(uploaded_at)) =
+        (&old.active_media_type, old.active_size_bytes, &old.active_uploaded_at)
+    else { return Err(PublishError::InconsistentMetadata); };
+    sqlx::query(
+        "INSERT INTO attachment_trash
+         (attachment_id, storage_key, media_type, size_bytes, uploaded_at, uploaded_by, trashed_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).bind(old.id).bind(key).bind(media_type).bind(size).bind(uploaded_at)
+        .bind(old.active_uploaded_by).bind(actor_id).execute(&mut **tx).await?;
+    Ok(true)
+}
+
 async fn write_metadata(
     tx: &mut Transaction<'_, Sqlite>,
     page_id: i64,
@@ -340,21 +360,11 @@ async fn write_metadata(
         return Err(PublishError::InconsistentMetadata);
     }
 
-    let mut replaced = false;
-    if let Some(old) = current {
-        if let Some(old_key) = old.active_storage_key {
-            let (Some(old_type), Some(old_size), Some(old_time)) =
-                (old.active_media_type, old.active_size_bytes, old.active_uploaded_at)
-            else { return Err(PublishError::InconsistentMetadata); };
-            sqlx::query(
-                "INSERT INTO attachment_trash
-                 (attachment_id, storage_key, media_type, size_bytes, uploaded_at, uploaded_by, trashed_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ).bind(id).bind(old_key).bind(old_type).bind(old_size).bind(old_time)
-                .bind(old.active_uploaded_by).bind(actor_id).execute(&mut **tx).await?;
-            replaced = true;
-        }
-    }
+    let replaced = if let Some(old) = &current {
+        record_discarded(tx, old, actor_id).await?
+    } else {
+        false
+    };
 
     let action = if replaced { "Sostituito" } else { "Aggiunto" };
     let comment = format!("{action} allegato: {file_name}");

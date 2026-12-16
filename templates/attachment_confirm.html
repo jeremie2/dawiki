@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{% if is_restore %}Ripristina{% else %}Cestina{% endif %} allegato: {{ title }} - DaWiki{% endblock title %}
+{% block page_title %}{% if is_restore %}Ripristina{% else %}Cestina{% endif %} allegato: {{ title }}{% endblock page_title %}
+
+{% block breadcrumb %}
+    {% for item in breadcrumb %}
+        <a href="{{ item.href }}">{{ item.label }}</a> /
+    {% endfor %}
+    <a href="{{ attachments_url }}">Allegati</a> /
+    <span aria-current="page">{% if is_restore %}Ripristina{% else %}Cestina{% endif %}</span>
+{% endblock breadcrumb %}
+
+{% block content %}
+<article class="wiki-content attachments-page">
+    <p><a href="{{ attachments_url }}">Torna agli allegati</a></p>
+    {% if stale %}
+        <p class="attachment-message attachment-error" role="alert">La conferma non è più valida. Controlla la situazione aggiornata e conferma nuovamente.</p>
+    {% endif %}
+
+    <section class="attachment-replacement" aria-labelledby="manage-heading">
+        <h2 id="manage-heading">{% if is_restore %}Ripristinare{% else %}Cestinare{% endif %} {{ file_name }}?</h2>
+        <div class="attachment-confirm-image">
+            <a class="attachment-preview" href="{{ image_url }}" target="_blank" rel="noopener">
+                <img src="{{ image_url }}" alt="Anteprima di {{ file_name }}">
+            </a>
+            <div>
+                <p>{{ file_name }} · {{ size_label }}</p>
+                {% if is_restore %}
+                    {% if active %}
+                        <p>L'immagine attualmente attiva sarà spostata nel cestino. Il file recuperato diventerà l'unica immagine disponibile allo stesso URL.</p>
+                    {% else %}
+                        <p>Il file sarà nuovamente disponibile al suo URL originale, senza modificare il testo delle guide.</p>
+                    {% endif %}
+                {% else %}
+                    <p>L'immagine non sarà più visualizzata nelle guide che la utilizzano. Potrà essere recuperata dal cestino.</p>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if used_by | length > 0 %}
+            <p>Pagine interessate:</p>
+            <ul class="attachment-usage">
+            {% for usage in used_by %}
+                <li><a href="{{ usage.url }}" target="_blank" rel="noopener">{{ usage.path }}</a>{% if usage.this_page %} (questa pagina){% endif %}</li>
+            {% endfor %}
+            </ul>
+        {% else %}
+            <p>Nessun riferimento locale rilevato.</p>
+        {% endif %}
+
+        <form method="post" action="{{ management_url }}" class="attachment-manage-actions">
+            <input type="hidden" name="csrf" value="{{ attachment_csrf }}">
+            <input type="hidden" name="action" value="{{ action }}">
+            <input type="hidden" name="id" value="{{ target_id }}">
+            <input type="hidden" name="confirmation" value="{{ confirmation }}">
+            <a class="attachment-action" href="{{ attachments_url }}">Annulla</a>
+            <button type="submit" class="diff-submit">{% if is_restore %}Ripristina{% else %}Cestina{% endif %}</button>
+        </form>
+    </section>
+</article>
+{% endblock content %}

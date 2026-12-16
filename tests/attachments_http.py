@@ -378,6 +378,129 @@ def case(db, storage):
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     print("PASS: shared replacement confirmation, stale usage/file/session rejection, complete index, stable URL, trash and revision")
 
+    # Reversible trash is private and distinct from the stable public URL.
+    manage = "/~gestione-allegati" + PAGE
+    trash_id, old_uploaded_at, old_author = db.execute(
+        "SELECT id,uploaded_at,uploaded_by FROM attachment_trash WHERE storage_key=?", (original_key,)).fetchone()
+    private_url = f"/~media-cestino/{trash_id}"
+    authorized = text(expect(request(LIST, session=RAW_USER), 200))
+    assert "Cestino (2)" in authorized and private_url in authorized and original_key not in authorized
+    anonymous = text(expect(request(LIST), 200))
+    assert private_url not in anonymous and "Cestino (2)" not in anonymous
+    assert "trash_items" not in api(request(api_path, session=RAW_USER))
+    expect(request(private_url), 404)
+    old_image = expect(request(private_url, session=RAW_USER), 200)
+    assert old_image[1]["Cache-Control"] == "no-store" and old_image[1]["X-Content-Type-Options"] == "nosniff"
+    assert old_image[2] == second
+
+    def confirm(action, target, session=RAW_USER, path=manage, status=200):
+        response = expect(request(path + "?" + urlencode({"action": action, "id": target}), session=session), status)
+        assert response[1]["Cache-Control"] == "no-store"
+        html = text(response)
+        match = re.search(r'name="confirmation"\s+value="([a-f0-9]{64})"', html)
+        assert match, html[:1000]
+        return match.group(1), html
+
+    def manage_post(action, target, confirmation, session=RAW_USER, csrf=token, path=manage):
+        return request(path, "POST", urlencode({"action": action,"id": target,
+            "confirmation": confirmation,"csrf": csrf}),
+            {"Content-Type": "application/x-www-form-urlencoded"}, session)
+
+    def trash_count():
+        return db.execute("SELECT COUNT(*) FROM attachment_trash WHERE attachment_id=?", (editor_id,)).fetchone()[0]
+
+    expect(request(manage + f"?action=trash&id={editor_id}"), 401)
+    guard, html = confirm("trash", editor_id)
+    assert "Cestinare editor.png?" in html and "GuideCondivisa" in html
+    assert "Hardware/Video/Amd" in html and original_key not in html
+    assert expect(request(editor_url), 200)[2] == second  # GET never mutates
+    expect(manage_post("trash", editor_id, guard, session=None), 401)
+    expect(manage_post("trash", editor_id, guard, csrf="invalid"), 403)
+    expect(manage_post("trash", editor_id, "bad"), 400)
+    expect(manage_post("trash", editor_id, guard, path="/~gestione-allegati/Other", csrf=other_token), 409)
+    expect(manage_post("trash", editor_id, guard, session=RAW_STAFF, csrf=staff_owner_csrf), 409)
+    assert trash_count() == 2
+
+    # A new current reference invalidates a previously displayed list.
+    extra_guide = "/AltraGuidaCondivisa"
+    expect(request("/~nuova", "POST", json.dumps({"path":extra_guide[1:],
+        "markdown":f"![Immagine]({editor_url})","comment":"Nuovo utilizzo"}),
+        headers, RAW_USER), 200)
+    stale = text(expect(manage_post("trash", editor_id, guard), 409))
+    assert "La conferma non è più valida" in stale and extra_guide[1:] in stale
+    fresh = re.search(r'name="confirmation"\s+value="([a-f0-9]{64})"', stale).group(1)
+    assert fresh != guard
+    assert expect(request(editor_url), 200)[2] == second
+    db.execute("UPDATE pages SET render_version=1 WHERE id=4")
+    db.commit()
+    assert "indice dei riferimenti non è completo" in text(expect(manage_post("trash", editor_id, fresh), 409))
+    db.execute("UPDATE pages SET render_version=2 WHERE id=4")
+    db.commit()
+    response = expect(manage_post("trash", editor_id, fresh), 303)
+    assert response[1]["Location"] == LIST + "?trashed=1"
+    assert "Immagine spostata nel cestino" in text(expect(request(response[1]["Location"], session=RAW_USER), 200))
+    expect(request(editor_url), 404)
+    assert all(f["url"] != editor_url for f in api(request(api_path))["attachments"])
+    assert trash_count() == 3
+    assert db.execute("SELECT count(*) FROM attachment_references WHERE attachment_id=?", (editor_id,)).fetchone() == (3,)
+    assert db.execute("SELECT comment FROM page_revisions WHERE page_id=1 ORDER BY revision_number DESC LIMIT 1").fetchone() == ("Cestinato allegato: editor.png",)
+    expect(manage_post("trash", editor_id, fresh), 409)
+
+    # Restore with no active file. Original upload metadata and original URL
+    # are restored; the private trash ID immediately stops resolving.
+    guard, html = confirm("restore", trash_id)
+    assert "Ripristinare editor.png?" in html and extra_guide[1:] in html
+    response = expect(manage_post("restore", trash_id, guard), 303)
+    assert response[1]["Location"] == LIST + "?restored=1"
+    assert "Immagine ripristinata" in text(expect(request(response[1]["Location"], session=RAW_USER), 200))
+    assert expect(request(editor_url), 200)[2] == second
+    expect(request(private_url, session=RAW_USER), 404)
+    assert db.execute("SELECT active_storage_key,active_uploaded_at,active_uploaded_by FROM attachments WHERE id=?",
+        (editor_id,)).fetchone() == (original_key, old_uploaded_at, old_author)
+    assert trash_count() == 2
+    expect(manage_post("restore", trash_id, guard), 409)
+
+    # Restore another old version while the original is active: swap, never
+    # duplicate an active identity. Refuse missing physical files conservatively.
+    red_id, red_key = next((tid, key) for tid, key in db.execute(
+        "SELECT id,storage_key FROM attachment_trash WHERE attachment_id=?", (editor_id,)) if (storage / key).read_bytes() == first)
+    guard, html = confirm("restore", red_id)
+    assert "attualmente attiva sarà spostata nel cestino" in html
+    missing_blob = storage / red_key
+    temporary_blob = storage.parent / "temporary-test-blob"
+    missing_blob.rename(temporary_blob)
+    try:
+        assert "file non è leggibile" in text(expect(manage_post("restore", red_id, guard), 409))
+        assert expect(request(editor_url), 200)[2] == second
+        assert trash_count() == 2
+    finally:
+        temporary_blob.rename(missing_blob)
+    expect(manage_post("restore", red_id, guard), 303)
+    assert expect(request(editor_url), 200)[2] == first
+    assert trash_count() == 2
+    assert db.execute("SELECT active_storage_key FROM attachments WHERE id=?", (editor_id,)).fetchone() == (red_key,)
+    assert db.execute("SELECT count(*) FROM attachment_trash WHERE storage_key=?", (original_key,)).fetchone() == (1,)
+    assert usage() == {(PAGE[1:], True), (guide[1:], False), (extra_guide[1:], False)}
+    assert db.execute("SELECT markdown FROM pages WHERE id=1").fetchone() == (markdown,)
+    assert db.execute("SELECT comment FROM page_revisions WHERE page_id=1 ORDER BY revision_number DESC LIMIT 1").fetchone() == ("Ripristinato allegato: editor.png",)
+
+    # Protected owner: a standard user cannot see its trash or manage it.
+    protected_id = db.execute("SELECT id FROM attachments WHERE owner_page_id=2").fetchone()[0]
+    protected_manage = "/~gestione-allegati/Protected"
+    expect(request(protected_manage + f"?action=trash&id={protected_id}", session=RAW_USER), 403)
+    guard, _ = confirm("trash", protected_id, session=RAW_STAFF, path=protected_manage)
+    expect(manage_post("trash", protected_id, guard, session=RAW_USER, path=protected_manage), 403)
+    expect(manage_post("trash", protected_id, guard, session=RAW_STAFF, csrf=staff_token, path=protected_manage), 303)
+    protected_trash_id = db.execute("SELECT id FROM attachment_trash WHERE attachment_id=?", (protected_id,)).fetchone()[0]
+    protected_preview = f"/~media-cestino/{protected_trash_id}"
+    expect(request(protected_preview, session=RAW_USER), 404)
+    assert expect(request(protected_preview, session=RAW_STAFF), 200)[2] == second
+    assert protected_preview not in text(expect(request(PROTECTED, session=RAW_USER), 200))
+    assert protected_preview in text(expect(request(PROTECTED, session=RAW_STAFF), 200))
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("PASS: reversible trash, private previews, scoped permissions, stale confirmations, restore and swap, missing file, stable identity/revisions")
+
 
 def main():
     binary = PROJECT / "target/debug/dawiki"

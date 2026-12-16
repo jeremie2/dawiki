@@ -714,3 +714,76 @@ Allegati e dall'editor. Verificare che l'immagine condivisa cambi in
 entrambe le guide, che il suo URL non cambi e che la revisione compaia
 nello storico della proprietaria e nelle modifiche recenti. I test
 automatici usano database e archivi temporanei isolati.
+
+## Step 4D — Cestino e ripristino reversibile (16 dicembre 2026)
+
+La pagina Allegati contiene una sezione espandibile «Cestino (N)», visibile
+solo agli utenti che possono modificare la pagina proprietaria, con
+anteprime, nome, dimensione e date originali di caricamento/cestinazione.
+Le immagini attive possono essere cestinate; quelle cestinate possono essere
+ripristinate. La conferma è una normale pagina HTML e non richiede JavaScript.
+
+- **Cestina:** disattiva l'immagine all'URL pubblico, lasciando intatti
+  identità, riferimenti, Markdown e blob fisico. Registra «Cestinato allegato:
+  nome». Le guide che la usano avranno un'immagine mancante finché non viene
+  ripristinata o ricaricata.
+- **Ripristina:** ripubblica esattamente il blob selezionato al suo URL
+  originale, conservandone i metadati di caricamento. Se c'è già un file
+  attivo omonimo, lo sposta nel cestino, senza perdita di dati. Registra
+  «Ripristinato allegato: nome». Non cambia i riferimenti e non crea una
+  revisione sulle altre guide.
+- I tasti sono riservati ad utenti autenticati autorizzati a modificare la
+  pagina proprietaria. Anche le anteprime del cestino verificano questi
+  permessi e non sono disponibili anonimamente, né attraverso l'URL pubblico.
+  La route privata usa l'ID del record cestinato, non la chiave fisica.
+  Quando il record viene ripristinato, quell'URL privato non è più valido.
+- Non si può eseguire l'operazione senza un indice completo dei riferimenti.
+  La conferma mostra le guide interessate anche se il file non è attivo.
+
+### Route e consistenza
+
+`GET /~gestione-allegati/{path}?action=trash&id=ID` mostra la conferma
+per un allegato attivo; `action=restore&id=ID` per un record nel cestino.
+Il POST urlencoded deve contenere `action`, `id`, `csrf` e `confirmation`.
+Permessi e CSRF sono verificati prima di ogni scrittura. Il token è legato
+alla sessione, all'azione, al proprietario, all'ID del record selezionato,
+alle chiavi fisiche coinvolte e alla lista esatta delle guide correnti.
+Se la situazione cambia, viene richiesta una nuova conferma (409), oppure
+viene mostrata la lista se l'oggetto non è più disponibile.
+
+`GET /~media-cestino/{id}` serve solo il file cestinato selezionato a chi
+ha permesso di modifica del proprietario, con gli stessi controlli MIME,
+dimensione e signature della route media e con no-store/nosniff. L'editor
+continua a ricevere soltanto le immagini attive.
+
+Il servizio `attachment_trash.rs` controlla la leggibilità del blob
+da ripristinare prima di aprire la transazione di scrittura. I file
+erano già validati al caricamento e non vengono mai modificati dalle
+operazioni correnti. Un file fisico mancante o non leggibile impedisce
+il ripristino. La transazione `BEGIN IMMEDIATE` ricontrolla permessi,
+indice, conferma e stato del file; libera le chiavi attive e cestinate
+nell'ordine richiesto dai trigger SQL, aggiunge la revisione e committa
+tutto insieme. Non vengono cancellati o rinominati file fisici.
+La cancellazione definitiva (riservata a staff/admin) e l'audit degli
+orfani restano esplicitamente fuori da questo step: dovranno garantire
+che anche un ripristino concorrente non possa perdere un blob.
+
+Nessuna nuova migrazione, dipendenza Cargo o versione renderer.
+
+### Collaudo
+
+```bash
+cargo check --locked
+cargo test --locked
+cargo build --locked
+# A server normale fermo:
+python3 tests/attachments_http.py
+```
+
+Provare un'immagine condivisa: aprire «Cestina», verificare i riferimenti,
+annullare, poi confermare. Verificare che entrambe le guide mantengano
+il riferimento ma che l'immagine non si veda più. Dal Cestino della
+pagina recuperare il file; quindi ripetere il recupero di un vecchio file
+mentre un altro omonimo è attivo. Controllare le revisioni della proprietaria,
+ModificheRecenti e i permessi di una pagina protetta. Cestina e Ripristina
+sono reversibili; nessun pulsante di eliminazione definitiva è presente.

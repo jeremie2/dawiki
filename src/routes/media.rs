@@ -1,11 +1,11 @@
 //! Public read-only media endpoint. Attachments are public like current pages;
-//! future read ACLs must be enforced here as well.
+//! future read ACLs must be enforced here as well. Trash previews are private.
 use std::{io, sync::Arc};
 
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Extension,
 };
@@ -58,6 +58,46 @@ pub async fn serve(
     let (Some(stored_type), Some(size)) = (attachment.active_media_type, attachment.active_size_bytes) else {
         return failure("Metadati allegato incompleti");
     };
+    serve_blob(storage, key, size, &stored_type, media_type).await
+}
+
+/// Private preview by trash row ID. Unlike the public stable media URL, this
+/// route is not usable anonymously and ceases to resolve after restoration.
+/// The current permission is checked against the owner in the lookup itself.
+pub async fn serve_trashed(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    if id <= 0 { return missing(); }
+    let actor = match super::auth::current_user(&state, &headers).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return missing(),
+        Err(error) => return failure(format!("{error:?}")),
+    };
+    let row = sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT a.file_name,t.storage_key,t.media_type,t.size_bytes
+         FROM attachment_trash t JOIN attachments a ON a.id=t.attachment_id
+         JOIN pages p ON p.id=a.owner_page_id JOIN users u ON u.id=?
+         WHERE t.id=? AND (u.role IN ('staff','admin') OR (u.role='user' AND p.is_protected=0))",
+    ).bind(actor.id).bind(id).fetch_optional(&state.database).await;
+    let (name, key, stored_type, size) = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return missing(),
+        Err(error) => return failure(error),
+    };
+    let Some(media_type) = media_storage::media_type(&name) else { return missing(); };
+    serve_blob(storage, key, size, &stored_type, media_type).await
+}
+
+async fn serve_blob(
+    storage: MediaStorage,
+    key: String,
+    size: i64,
+    stored_type: &str,
+    media_type: &'static str,
+) -> Response {
     if stored_type != media_type {
         return failure("Tipo MIME non coerente con il nome");
     }
@@ -65,7 +105,7 @@ pub async fn serve(
     let data = match tokio::task::spawn_blocking(move || storage.read(&key, size)).await {
         Ok(Ok(data)) => data,
         Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
-            eprintln!("File fisico mancante per allegato {id}");
+            eprintln!("File fisico mancante per allegato");
             return missing();
         }
         Ok(Err(error)) => return failure(error),

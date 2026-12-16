@@ -19,6 +19,8 @@
     <p><a href="{{ page_url }}">Torna alla pagina</a></p>
 
     {% if replaced %}<p class="attachment-message attachment-success" role="status">Immagine sostituita. Il file originale è stato conservato nel cestino.</p>{% endif %}
+    {% if trashed %}<p class="attachment-message attachment-success" role="status">Immagine spostata nel cestino.</p>{% endif %}
+    {% if restored %}<p class="attachment-message attachment-success" role="status">Immagine ripristinata.</p>{% endif %}
     {% if uploaded %}<p class="attachment-message attachment-success" role="status">Immagine caricata.</p>{% endif %}
     {% if upload_error %}<p class="attachment-message attachment-error" role="alert">{{ upload_error }}</p>{% endif %}
 
@@ -84,6 +86,9 @@
                         {% else %}
                             <p class="attachment-hint">Nessun riferimento verificato finora.</p>
                         {% endif %}
+                        {% if can_upload and reference_index_complete %}
+                            <p class="attachment-manage-actions"><a class="attachment-action" href="{{ management_url }}?action=trash&amp;id={{ file.id }}">Cestina</a></p>
+                        {% endif %}
                     </div>
                     <div class="attachment-details">
                         <label for="attachment-url-{{ loop.index }}">URL dell'immagine</label>
@@ -98,5 +103,34 @@
             </ul>
         {% endif %}
     </section>
+
+    {% if can_upload %}
+    <details class="attachment-trash" id="attachment-trash"{% if trashed or restored %} open{% endif %}>
+        <summary>Cestino ({{ trash_items | length }})</summary>
+        {% if trash_items | length == 0 %}
+            <p class="attachment-hint">Il cestino è vuoto.</p>
+        {% else %}
+            <p class="attachment-hint">I file nel cestino non sono collegati alle guide. Il ripristino riattiva l'immagine al suo URL originale.</p>
+            <ul class="attachment-list">
+            {% for file in trash_items %}
+                <li class="attachment-item">
+                    <a class="attachment-preview" href="{{ file.preview_url }}" target="_blank" rel="noopener">
+                        <img src="{{ file.preview_url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
+                    </a>
+                    <div class="attachment-info">
+                        <strong>{{ file.file_name }}</strong>
+                        <p class="attachment-hint">{{ file.size_label }} · Caricamento: <time data-relative-date datetime="{{ file.uploaded_at | replace(from=" ", to="T") }}Z" title="{{ file.uploaded_at }} (UTC)">{{ file.uploaded_at }} (UTC)</time></p>
+                        <p class="attachment-hint">Cestinazione: <time data-relative-date datetime="{{ file.trashed_at | replace(from=" ", to="T") }}Z" title="{{ file.trashed_at }} (UTC)">{{ file.trashed_at }} (UTC)</time></p>
+                        {% if file.active %}<p class="attachment-hint">Un'immagine con questo nome è attualmente attiva.</p>{% endif %}
+                        {% if reference_index_complete %}
+                            <p class="attachment-manage-actions"><a class="attachment-action" href="{{ management_url }}?action=restore&amp;id={{ file.id }}">Ripristina</a></p>
+                        {% endif %}
+                    </div>
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    </details>
+    {% endif %}
 </article>
 {% endblock content %}

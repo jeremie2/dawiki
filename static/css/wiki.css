@@ -629,3 +629,47 @@ button {
 .attachment-replacement p { margin: 0 0 8px; }
 .attachment-replacement .attachment-usage { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
 .attachment-replacement .attachment-usage:empty { display: none; }
+
+/* Per-page trash and reversible-operation confirmation. */
+.attachment-trash {
+    margin: 20px 0 0;
+    padding: 14px 16px;
+    border: 1px solid #888;
+    border-radius: 8px;
+}
+.attachment-trash summary { cursor: pointer; font-weight: bold; }
+.attachment-trash .attachment-list { margin-top: 12px; }
+.attachment-manage-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+.attachment-manage-actions button { margin: 0; }
+.wiki-content a.attachment-action {
+    display: inline-block;
+    padding: 7px 12px;
+    border: 1px solid var(--panel-accent);
+    border-radius: 6px;
+    color: inherit;
+    text-decoration: none;
+    font-size: 16px;
+}
+.wiki-content a.attachment-action:hover { text-decoration: underline; }
+.attachment-confirm-image {
+    display: grid;
+    grid-template-columns: minmax(0, 250px) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    margin-bottom: 16px;
+    overflow-wrap: anywhere;
+}
+.attachments-page .attachment-replacement h2 { margin: 0 0 14px; font-size: 1.2em; overflow-wrap: anywhere; }
+.attachments-page .attachment-replacement .attachment-manage-actions { margin-top: 16px; }
+@media (prefers-color-scheme: light) {
+    .wiki-content a.attachment-action { border-color: #cc5826; }
+}
+@media (max-width: 650px) {
+    .attachment-confirm-image { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}

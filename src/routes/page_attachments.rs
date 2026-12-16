@@ -7,7 +7,7 @@ use axum::{
     extract::{Multipart, Path, Query, State, multipart::MultipartError},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
-    Extension, Json,
+    Extension, Form, Json,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -15,6 +15,7 @@ use tokio::sync::Semaphore;
 use crate::{
     app_state::AppState,
     attachment_publication::{self, ExpectedAttachment, PublishError},
+    attachment_trash::{self, TrashAction},
     attachments,
     error::AppError,
     media_storage::{self, MediaStorage},
@@ -41,11 +42,23 @@ struct OwnerPage {
 
 #[derive(Serialize)]
 struct AttachmentItem {
+    id: i64,
     file_name: String,
     url: String,
     size_label: String,
     uploaded_at: String,
     used_by: Vec<UsagePage>,
+}
+
+#[derive(Serialize)]
+struct TrashItem {
+    id: i64,
+    file_name: String,
+    preview_url: String,
+    size_label: String,
+    uploaded_at: String,
+    trashed_at: String,
+    active: bool,
 }
 
 #[derive(Serialize)]
@@ -72,6 +85,8 @@ fn usage_page(owner_id: i64, page_id: i64, path: String) -> UsagePage {
 pub struct AttachmentsQuery {
     uploaded: Option<u8>,
     replaced: Option<u8>,
+    trashed: Option<u8>,
+    restored: Option<u8>,
     format: Option<String>,
 }
 
@@ -99,10 +114,18 @@ fn may_upload(page: &OwnerPage, user: Option<&CurrentUser>) -> bool {
 }
 
 // Keep non-ASCII page paths correctly encoded for the Location HTTP header.
-fn service_url(path: &str) -> String {
+fn encoded_service_url(service: &str, path: &str) -> String {
     let mut url = url::Url::parse("http://localhost/").expect("constant URL");
-    url.set_path(&format!("/~allegati/{path}"));
+    url.set_path(&format!("/{service}/{path}"));
     url.path().to_owned()
+}
+
+fn service_url(path: &str) -> String {
+    encoded_service_url("~allegati", path)
+}
+
+fn management_url(path: &str) -> String {
+    encoded_service_url("~gestione-allegati", path)
 }
 
 async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
@@ -121,12 +144,27 @@ async fn render_list(
     json_format: bool,
     problem: Option<(StatusCode, &'static str)>,
     replacement: Option<Replacement>,
+    trash_notice: Option<TrashAction>,
 ) -> AppResult {
     let page = owner(state, path).await?;
     let user = current_user(state, headers).await?;
-    let can_upload = may_upload(&page, user.as_ref());
+    let mut can_upload = may_upload(&page, user.as_ref());
     // Files, usage and completeness must describe the same SQLite snapshot.
     let mut tx = state.database.begin().await?;
+    // In particular, recheck access in the read snapshot before exposing
+    // private trash metadata, in case the owner ACL or role has changed.
+    if can_upload {
+        let actor_id = user.as_ref().expect("upload requires a user").id;
+        match attachment_publication::check_permission(&mut *tx, page.id, actor_id).await {
+            Ok(()) => {}
+            Err(PublishError::Forbidden | PublishError::PageNotFound) => can_upload = false,
+            Err(PublishError::Database(error)) => return Err(error.into()),
+            Err(error) => {
+                eprintln!("Errore controllo accesso agli allegati: {error:?}");
+                return Err(AppError::Internal("Impossibile verificare i permessi.".into()));
+            }
+        }
+    }
     let files = attachments::list_owned(&mut *tx, page.id).await?;
     let reference_index_complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
     let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
@@ -135,8 +173,29 @@ async fn render_list(
     {
         usage.entry(attachment_id).or_default().push(usage_page(page.id, page_id, using_path));
     }
+    // Only users who may edit the owner see trash metadata/preview IDs.
+    // The editor's JSON continues to contain active attachments only.
+    let trash_items = if can_upload && !json_format {
+        let names = files.iter().map(|file| (file.id, file)).collect::<HashMap<_, _>>();
+        attachments::list_trash(&mut *tx, page.id).await?.into_iter().filter_map(|file| {
+            let owner = names.get(&file.attachment_id)?;
+            media_storage::media_type(&owner.file_name)?;
+            let size = u64::try_from(file.size_bytes).ok()?;
+            Some(TrashItem {
+                id: file.id,
+                file_name: owner.file_name.clone(),
+                preview_url: format!("/~media-cestino/{}", file.id),
+                size_label: size_label(size),
+                uploaded_at: file.uploaded_at,
+                trashed_at: file.trashed_at,
+                active: owner.active_storage_key.is_some(),
+            })
+        }).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     tx.commit().await?;
-    // Never expose storage keys or inactive/trash files through template data.
+    // Public items never expose inactive/trash files or physical keys.
     let items = files.into_iter().filter_map(|file| {
         if file.active_storage_key.is_none() || media_storage::media_type(&file.file_name).is_none() {
             return None;
@@ -144,6 +203,7 @@ async fn render_list(
         let size = u64::try_from(file.active_size_bytes?).ok()?;
         let url = format!("/~media/{}/{}", file.id, file.file_name);
         Some(AttachmentItem {
+            id: file.id,
             file_name: file.file_name,
             url,
             size_label: size_label(size),
@@ -182,7 +242,11 @@ async fn render_list(
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
     context.insert("uploaded", &notice);
     context.insert("replaced", &replaced);
+    context.insert("trashed", &(trash_notice == Some(TrashAction::Trash)));
+    context.insert("restored", &(trash_notice == Some(TrashAction::Restore)));
     if can_upload {
+        context.insert("management_url", &management_url(path));
+        context.insert("trash_items", &trash_items);
         if let Some(replacement) = replacement {
             context.insert("replacement", &replacement);
         }
@@ -208,8 +272,10 @@ pub async fn show(
     headers: HeaderMap,
 ) -> AppResult {
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let trash_notice = if query.trashed == Some(1) { Some(TrashAction::Trash) }
+        else if query.restored == Some(1) { Some(TrashAction::Restore) } else { None };
     render_list(&state, &storage, &path, &headers, query.uploaded == Some(1),
-        query.replaced == Some(1), query.format.as_deref() == Some("json"), None, None).await
+        query.replaced == Some(1), query.format.as_deref() == Some("json"), None, None, trash_notice).await
 }
 
 type FormProblem = (StatusCode, &'static str);
@@ -340,7 +406,7 @@ async fn upload_problem(
         let (status, message) = problem;
         return Ok(no_store((status, Json(serde_json::json!({ "message": message }))).into_response()));
     }
-    render_list(state, storage, path, headers, false, false, false, Some(problem), None).await
+    render_list(state, storage, path, headers, false, false, false, Some(problem), None, None).await
 }
 
 pub async fn upload(
@@ -434,7 +500,7 @@ pub async fn upload(
                         }))).into_response()));
                     }
                     render_list(&state, &storage, &path, &headers, false, false, false,
-                        Some((StatusCode::CONFLICT, message)), Some(replacement)).await
+                        Some((StatusCode::CONFLICT, message)), Some(replacement), None).await
                 }
                 Err(error) => upload_problem(&state, &storage, &path, &headers, json_format,
                     publication_problem(error)).await,
@@ -444,6 +510,142 @@ pub async fn upload(
             let problem = publication_problem(error);
             upload_problem(&state, &storage, &path, &headers, json_format, problem).await
         }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ManageQuery {
+    action: TrashAction,
+    id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct ManageForm {
+    action: TrashAction,
+    id: i64,
+    csrf: String,
+    confirmation: String,
+}
+
+fn trash_problem(error: PublishError) -> FormProblem {
+    match error {
+        PublishError::Conflict => (StatusCode::CONFLICT, "L'allegato è cambiato o non è più disponibile. Controlla l'elenco."),
+        PublishError::ReferenceIndexIncomplete => (StatusCode::CONFLICT, "L'indice dei riferimenti non è completo. Occorre rigenerare la cache delle pagine."),
+        PublishError::Storage(_) | PublishError::InvalidImage | PublishError::InconsistentMetadata => {
+            eprintln!("Impossibile recuperare allegato dal cestino: {error:?}");
+            (StatusCode::CONFLICT, "Il file non è leggibile o i suoi metadati non sono coerenti. Nessuna modifica effettuata.")
+        }
+        PublishError::CommitUncertain(ref error) => {
+            eprintln!("Esito operazione sul cestino incerto: {error}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Esito dell'operazione incerto. Controlla l'elenco prima di riprovare.")
+        }
+        other => publication_problem(other),
+    }
+}
+
+async fn confirm_management(
+    state: &AppState,
+    storage: &MediaStorage,
+    path: &str,
+    headers: &HeaderMap,
+    page: &OwnerPage,
+    user: &CurrentUser,
+    action: TrashAction,
+    id: i64,
+    stale: bool,
+) -> AppResult {
+    let csrf = attachment_form_token(headers, page.id)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let scope = attachment_confirmation_scope(headers, page.id)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let preview = match attachment_trash::preview(&state.database, page.id, user.id, action, id, &scope).await {
+        Ok(preview) => preview,
+        Err(error) => return upload_problem(state, storage, path, headers, false, trash_problem(error)).await,
+    };
+    let used_by = preview.used_by.into_iter()
+        .map(|(id, path)| usage_page(page.id, id, path)).collect::<Vec<_>>();
+    let image_url = match action {
+        TrashAction::Trash => format!("/~media/{id}/{}", preview.file_name),
+        TrashAction::Restore => format!("/~media-cestino/{id}"),
+    };
+    let mut context = page_view_context(path, &page.title, "", "");
+    insert_navigation_context(&mut context, Some(user));
+    context.insert("show_attachments", &true);
+    context.insert("page_actions_visible", &true);
+    context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("can_edit_page", &true);
+    context.insert("attachments_url", &service_url(path));
+    context.insert("management_url", &management_url(path));
+    context.insert("attachment_csrf", &csrf);
+    context.insert("confirmation", &preview.token);
+    context.insert("target_id", &id);
+    context.insert("action", &action.as_str());
+    context.insert("is_restore", &(action == TrashAction::Restore));
+    context.insert("active", &preview.active);
+    context.insert("file_name", &preview.file_name);
+    context.insert("image_url", &image_url);
+    context.insert("size_label", &size_label(u64::try_from(preview.size_bytes).unwrap_or(0)));
+    context.insert("used_by", &used_by);
+    context.insert("stale", &stale);
+    let mut response = render_template(&state.tera, "attachment_confirm.html", context)?;
+    if stale { *response.status_mut() = StatusCode::CONFLICT; }
+    Ok(no_store(response))
+}
+
+pub async fn manage_show(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(raw_path): Path<String>,
+    Query(query): Query<ManageQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response()));
+    };
+    let page = owner(&state, &path).await?;
+    if !may_upload(&page, Some(&user)) {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Non hai i permessi per gestire gli allegati.").into_response()));
+    }
+    confirm_management(&state, &storage, &path, &headers, &page, &user, query.action, query.id, false).await
+}
+
+pub async fn manage_apply(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(raw_path): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<ManageForm>,
+) -> AppResult {
+    let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response()));
+    };
+    let page = owner(&state, &path).await?;
+    if !may_upload(&page, Some(&user)) ||
+        attachment_form_token(&headers, page.id).as_deref() != Some(form.csrf.as_str())
+    {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Permessi o sessione non validi.").into_response()));
+    }
+    if form.confirmation.len() != 64 || !form.confirmation.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Ok(no_store((StatusCode::BAD_REQUEST, "Conferma non valida.").into_response()));
+    }
+    let scope = attachment_confirmation_scope(&headers, page.id)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    match attachment_trash::apply(&state.database, &storage, page.id, user.id,
+        form.action, form.id, &scope, &form.confirmation).await
+    {
+        Ok(()) => {
+            let notice = match form.action { TrashAction::Trash => "trashed=1", TrashAction::Restore => "restored=1" };
+            Ok(no_store(Redirect::to(&format!("{}?{notice}", service_url(&path))).into_response()))
+        }
+        Err(PublishError::Conflict) => {
+            // If the target still exists, show the new snapshot and require a
+            // fresh explicit submit. Otherwise return to the list with an error.
+            confirm_management(&state, &storage, &path, &headers, &page, &user,
+                form.action, form.id, true).await
+        }
+        Err(error) => upload_problem(&state, &storage, &path, &headers, false, trash_problem(error)).await,
     }
 }
 
