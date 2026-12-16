@@ -787,3 +787,87 @@ pagina recuperare il file; quindi ripetere il recupero di un vecchio file
 mentre un altro omonimo è attivo. Controllare le revisioni della proprietaria,
 ModificheRecenti e i permessi di una pagina protetta. Cestina e Ripristina
 sono reversibili; nessun pulsante di eliminazione definitiva è presente.
+
+## Step 4E — Eliminazione definitiva dal cestino (16 dicembre 2026)
+
+Accanto a «Ripristina», **solo staff e amministratori** vedono il tasto
+«Elimina definitivamente». L'azione riguarda una singola copia già
+cestinata, non l'identità pubblica, l'eventuale immagine attiva o le altre
+copie. La pagina di conferma indica esplicitamente l'irreversibilità,
+le guide che usano l'URL pubblico e se esiste un'immagine attiva.
+L'identità dell'allegato resta riservata: anche dopo avere eliminato
+l'ultima copia, ricaricare un file omonimo riutilizza lo stesso URL.
+Nessuno svuotamento automatico o collettivo.
+
+Il GET `/~gestione-allegati/{path}?action=purge&id=ID` mostra la conferma
+relativa all'ID del record cestinato. Il POST usa gli stessi campi
+urlencoded degli altri interventi, compreso il token legato ad azione,
+sessione, stato del cestino, file attivo e riferimenti. La completezza
+dell'indice, l'identità del proprietario, i permessi staff/admin e il
+token vengono ricontrollati nel servizio dentro una transazione
+`BEGIN IMMEDIATE`. Un GET non modifica nulla. Non si può eliminare
+direttamente una copia attiva.
+
+### Cancellazione fisica e sicurezza in caso di interruzione
+
+Nuova migrazione `20261216190000_add_attachment_purge_pending.sql`:
+aggiunge il flag `attachment_trash.purge_pending` (0/1). Tutti i
+record esistenti conservano la piena recuperabilità (default 0).
+Un trigger impedisce di annullare un marker già confermato o di
+modificarne l'identità/chiave.
+
+La cancellazione è divisa in due transazioni per evitare di lasciare
+un record apparentemente recuperabile che punti a un file ormai
+inesistente.
+
+1. Il primo commit imposta `purge_pending=1` e registra la revisione
+   «Eliminazione definitiva allegato: nome». Da questo momento il
+   record non può essere ripristinato né visualizzato attraverso
+   `/~media-cestino/{id}`; la chiave fisica resta riservata, anche
+   in caso di interruzione. Il server imposta SQLite `synchronous=EXTRA`
+   per ogni connessione (in WAL è sufficiente FULL); il servizio
+   rifiuta l'eliminazione con journal o sincronizzazione non durevoli.
+   Se il commit non è confermato, non parte alcuna cancellazione fisica.
+2. Una seconda transazione di scrittura ricontrolla permessi e record
+   riservato. Tenendo il guard di scrittura, un worker elimina soltanto
+   il file regolare con quella chiave (assenza già confermata = successo)
+   e sincronizza la directory su Unix. Solo dopo elimina la riga
+   pending e committa. Il task di completamento non è annullato
+   dall'abbandono della richiesta HTTP. La revisione è registrata
+   una sola volta, nel momento dell'approvazione irreversibile.
+
+In caso di errore o crash dopo il primo commit, staff/admin vedono
+«Eliminazione in sospeso» e possono selezionare «Completa eliminazione».
+Anche se il file era già stato rimosso fisicamente, il completamento è
+sicuro e non crea una seconda revisione. Un utente comune non vede il
+record pending e non può tentare il ripristino neppure usando un
+vecchio token. L'immagine attiva e i riferimenti non vengono modificati.
+
+La cancellazione riguarda lo storage corrente, non eventuali copie
+di backup. L'audit degli orfani creati da interruzioni durante i
+caricamenti resta una futura operazione offline separata: nessun comando
+o route cancella automaticamente chiavi non conosciute dal database.
+
+### Collaudo
+
+A server fermo, fare un backup **coerente sia del database sia della
+directory ATTACHMENTS_DIR**, quindi applicare la nuova migrazione:
+
+```bash
+cargo check --locked
+cargo test --locked
+python3 tests/attachment_purge_migrations.py
+sqlx migrate run
+sqlite3 wiki-attachments.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+cargo build --locked
+python3 tests/attachments_http.py
+```
+
+Per il test manuale usare esclusivamente immagini sacrificabili o una
+copia separata del database e dello storage. Verificare che un utente
+comune non possa eliminare definitivamente, che staff/admin vedano
+l'avviso, che annullare non produca effetti e che confermare cancelli
+solo la copia selezionata. Il test HTTP usa una directory temporanea
+isolata, compreso il caso di cancellazione fisica fallita e successivo
+completamento di un file già assente. Nessuna nuova dipendenza Cargo e
+nessuna rigenerazione della cache.

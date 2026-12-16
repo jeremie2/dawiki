@@ -27,6 +27,7 @@ pub struct TrashedAttachment {
     pub uploaded_by: Option<i64>,
     pub trashed_at: String,
     pub trashed_by: Option<i64>,
+    pub purge_pending: i64,
 }
 
 /// Decoded, canonical target of a local media URL, not a physical path.

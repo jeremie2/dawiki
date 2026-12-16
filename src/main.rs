@@ -21,7 +21,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqliteSynchronous};
 use std::sync::Arc;
 use tera::Tera;
 use tower_http::services::ServeDir;
@@ -47,7 +47,12 @@ async fn main() {
     let database_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL non impostata");
 
-    let database = SqlitePool::connect(&database_url)
+    // The permanent-deletion marker must survive a crash before any blob
+    // can be unlinked. EXTRA also syncs the journal directory in DELETE mode.
+    let database_options = database_url.parse::<SqliteConnectOptions>()
+        .expect("DATABASE_URL non valido")
+        .synchronous(SqliteSynchronous::Extra);
+    let database = SqlitePool::connect_with(database_options)
         .await
         .expect("Impossibile connettersi al database");
 

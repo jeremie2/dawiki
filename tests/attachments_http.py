@@ -24,6 +24,7 @@ LIST = "/~allegati" + PAGE
 PROTECTED = "/~allegati/Protected"
 RAW_USER = "a" * 64
 RAW_STAFF = "b" * 64
+RAW_ADMIN = "c" * 64
 
 
 def request(path, method="GET", body=None, headers=None, session=None):
@@ -93,8 +94,9 @@ def fixtures(db):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("""INSERT INTO users (id,nickname,email,role) VALUES
         (1,'testuser','testuser@example.invalid','user'),
-        (2,'teststaff','teststaff@example.invalid','staff')""")
-    for user_id, token in [(1, RAW_USER), (2, RAW_STAFF)]:
+        (2,'teststaff','teststaff@example.invalid','staff'),
+        (3,'testadmin','testadmin@example.invalid','admin')""")
+    for user_id, token in [(1, RAW_USER), (2, RAW_STAFF), (3, RAW_ADMIN)]:
         db.execute("""INSERT INTO user_sessions (user_id,token_hash,expires_at)
             VALUES(?,?,datetime('now','+1 day'))""",
             (user_id, hashlib.sha256(token.encode()).hexdigest()))
@@ -500,6 +502,105 @@ def case(db, storage):
     assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     print("PASS: reversible trash, private previews, scoped permissions, stale confirmations, restore and swap, missing file, stable identity/revisions")
+
+    # Permanent deletion is staff/admin-only; normal trash/restore remains
+    # available to ordinary editors. Confirm only a specific discarded row.
+    purge_id = db.execute("SELECT id FROM attachment_trash WHERE storage_key=?", (original_key,)).fetchone()[0]
+    purge_url = manage + f"?action=purge&id={purge_id}"
+    deleted_preview = f"/~media-cestino/{purge_id}"
+    user_list = text(expect(request(LIST, session=RAW_USER), 200))
+    staff_list = text(expect(request(LIST, session=RAW_STAFF), 200))
+    assert "Elimina definitivamente" not in user_list and "Elimina definitivamente" in staff_list
+    expect(request(purge_url), 401)
+    expect(request(purge_url, session=RAW_USER), 403)
+    admin_token = csrf_for(LIST, RAW_ADMIN)
+    admin_preview, _ = confirm("purge", purge_id, session=RAW_ADMIN)
+    purge_guard, html = confirm("purge", purge_id, session=RAW_STAFF)
+    assert "irreversibile" in html and "immagine attiva" in html and extra_guide[1:] in html
+    assert original_key not in html and (storage / original_key).read_bytes() == second
+    assert admin_preview != purge_guard
+    expect(manage_post("purge", purge_id, purge_guard, session=RAW_USER), 403)
+    expect(manage_post("purge", purge_id, purge_guard, session=RAW_STAFF, csrf=token), 403)
+    expect(manage_post("purge", purge_id, purge_guard, session=RAW_ADMIN, csrf=admin_token), 409)
+    staff_restore, _ = confirm("restore", purge_id, session=RAW_STAFF)
+    expect(manage_post("purge", purge_id, staff_restore, session=RAW_STAFF, csrf=staff_owner_csrf), 409)
+    db.execute("UPDATE users SET role='user' WHERE id=2")
+    db.commit()
+    expect(manage_post("purge", purge_id, purge_guard, session=RAW_STAFF, csrf=staff_owner_csrf), 403)
+    db.execute("UPDATE users SET role='staff' WHERE id=2")
+    db.commit()
+    assert trash_count() == 2 and (storage / original_key).is_file()
+    before_active = db.execute("SELECT * FROM attachments WHERE id=?", (editor_id,)).fetchone()
+    before_refs = db.execute("SELECT * FROM attachment_references ORDER BY page_id,attachment_id,file_name").fetchall()
+    before_files = set(storage.iterdir())
+    before_revisions = db.execute("SELECT count(*) FROM page_revisions WHERE page_id=1").fetchone()[0]
+
+    response = expect(manage_post("purge", purge_id, purge_guard, session=RAW_STAFF, csrf=staff_owner_csrf), 303)
+    assert response[1]["Location"] == LIST + "?purged=1"
+    assert "File eliminato definitivamente" in text(expect(request(response[1]["Location"], session=RAW_STAFF), 200))
+    assert trash_count() == 1 and not (storage / original_key).exists()
+    assert set(storage.iterdir()) == before_files - {storage / original_key}
+    assert db.execute("SELECT * FROM attachments WHERE id=?", (editor_id,)).fetchone() == before_active
+    assert db.execute("SELECT * FROM attachment_references ORDER BY page_id,attachment_id,file_name").fetchall() == before_refs
+    assert expect(request(editor_url), 200)[2] == first
+    expect(request(deleted_preview, session=RAW_STAFF), 404)
+    expect(manage_post("purge", purge_id, purge_guard, session=RAW_STAFF, csrf=staff_owner_csrf), 409)
+    assert db.execute("SELECT count(*) FROM page_revisions WHERE page_id=1").fetchone() == (before_revisions + 1,)
+    assert db.execute("SELECT author_id,comment FROM page_revisions WHERE page_id=1 ORDER BY revision_number DESC LIMIT 1").fetchone() == (
+        2, "Eliminazione definitiva allegato: editor.png")
+    print("PASS: staff-only purge deletes exactly one physical blob, stable active image, references and audit")
+
+    # Model interruption/failure after the pending marker has committed. A
+    # directory at the opaque path is not a regular file and cannot be purged.
+    pending_id, pending_key = db.execute(
+        "SELECT id,storage_key FROM attachment_trash WHERE attachment_id=?", (editor_id,)).fetchone()
+    old_restore, _ = confirm("restore", pending_id)
+    guard, _ = confirm("purge", pending_id, session=RAW_STAFF)
+    pending_path = storage / pending_key
+    temporary_blob = storage.parent / "temporary-purge-test-blob"
+    pending_path.rename(temporary_blob)
+    pending_path.mkdir()
+    try:
+        failed = text(expect(manage_post("purge", pending_id, guard, session=RAW_STAFF, csrf=staff_owner_csrf), 503))
+        assert "Eliminazione in sospeso" in failed and "Completa eliminazione" in failed
+        assert db.execute("SELECT purge_pending FROM attachment_trash WHERE id=?", (pending_id,)).fetchone() == (1,)
+        assert "Eliminazione in sospeso" not in text(expect(request(LIST, session=RAW_USER), 200))
+        expect(request(f"/~media-cestino/{pending_id}", session=RAW_STAFF), 404)
+        expect(request(manage + f"?action=restore&id={pending_id}", session=RAW_USER), 409)
+        expect(manage_post("restore", pending_id, old_restore), 409)
+        expect(manage_post("purge", pending_id, guard, session=RAW_STAFF, csrf=staff_owner_csrf), 409)
+        assert expect(request(editor_url), 200)[2] == first
+        assert db.execute("SELECT count(*) FROM page_revisions WHERE page_id=1").fetchone() == (before_revisions + 2,)
+    finally:
+        pending_path.rmdir()
+    # Leave the original path absent: model a crash just after unlink.
+    # An admin completes the recorded decision without another revision.
+    retry, html = confirm("purge", pending_id, session=RAW_ADMIN)
+    assert "Completare l'eliminazione" in html and f"/~media-cestino/{pending_id}" not in html
+    expect(manage_post("purge", pending_id, retry, session=RAW_ADMIN, csrf=admin_token), 303)
+    assert trash_count() == 0 and not pending_path.exists()
+    assert db.execute("SELECT count(*) FROM page_revisions WHERE page_id=1").fetchone() == (before_revisions + 2,)
+    assert expect(request(editor_url), 200)[2] == first
+    assert usage() == {(PAGE[1:], True), (guide[1:], False), (extra_guide[1:], False)}
+    print("PASS: failed purge leaves a durable non-restorable marker; admin retry is idempotent including missing blob")
+
+    # Purge the only discarded file of an inactive protected identity.
+    # Keep the identity so a future same-name upload still uses the old URL.
+    protected_key, protected_name = db.execute("""SELECT t.storage_key,a.file_name FROM attachment_trash t
+        JOIN attachments a ON a.id=t.attachment_id WHERE t.id=?""", (protected_trash_id,)).fetchone()
+    protected_admin_token = csrf_for(PROTECTED, RAW_ADMIN)
+    admin_guard, html = confirm("purge", protected_trash_id, session=RAW_ADMIN, path=protected_manage)
+    assert "Non c'è un'immagine attiva" in html
+    expect(manage_post("purge", protected_trash_id, admin_guard, session=RAW_ADMIN,
+        csrf=protected_admin_token, path=protected_manage), 303)
+    assert not (storage / protected_key).exists()
+    assert db.execute("SELECT id,active_storage_key FROM attachments WHERE id=?", (protected_id,)).fetchone() == (protected_id, None)
+    expect(request(f"/~media/{protected_id}/{protected_name}"), 404)
+    expect(upload(PROTECTED, RAW_STAFF, staff_token, protected_name, first), 303)
+    assert expect(request(f"/~media/{protected_id}/{protected_name}"), 200)[2] == first
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("PASS: admin purge of an inactive identity, same-name reactivation with unchanged URL and database integrity")
 
 
 def main():

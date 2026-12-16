@@ -59,6 +59,7 @@ struct TrashItem {
     uploaded_at: String,
     trashed_at: String,
     active: bool,
+    pending: bool,
 }
 
 #[derive(Serialize)]
@@ -87,6 +88,7 @@ pub struct AttachmentsQuery {
     replaced: Option<u8>,
     trashed: Option<u8>,
     restored: Option<u8>,
+    purged: Option<u8>,
     format: Option<String>,
 }
 
@@ -165,6 +167,10 @@ async fn render_list(
             }
         }
     }
+    let can_purge = if can_upload && !json_format {
+        attachment_trash::staff_allowed(&mut *tx,
+            user.as_ref().expect("management requires user").id).await?
+    } else { false };
     let files = attachments::list_owned(&mut *tx, page.id).await?;
     let reference_index_complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
     let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
@@ -178,17 +184,20 @@ async fn render_list(
     let trash_items = if can_upload && !json_format {
         let names = files.iter().map(|file| (file.id, file)).collect::<HashMap<_, _>>();
         attachments::list_trash(&mut *tx, page.id).await?.into_iter().filter_map(|file| {
+            let pending = file.purge_pending == 1;
+            if pending && !can_purge { return None; }
             let owner = names.get(&file.attachment_id)?;
             media_storage::media_type(&owner.file_name)?;
             let size = u64::try_from(file.size_bytes).ok()?;
             Some(TrashItem {
                 id: file.id,
                 file_name: owner.file_name.clone(),
-                preview_url: format!("/~media-cestino/{}", file.id),
+                preview_url: if pending { String::new() } else { format!("/~media-cestino/{}", file.id) },
                 size_label: size_label(size),
                 uploaded_at: file.uploaded_at,
                 trashed_at: file.trashed_at,
                 active: owner.active_storage_key.is_some(),
+                pending,
             })
         }).collect::<Vec<_>>()
     } else {
@@ -244,6 +253,9 @@ async fn render_list(
     context.insert("replaced", &replaced);
     context.insert("trashed", &(trash_notice == Some(TrashAction::Trash)));
     context.insert("restored", &(trash_notice == Some(TrashAction::Restore)));
+    context.insert("purged", &(trash_notice == Some(TrashAction::Purge)));
+    context.insert("can_purge", &can_purge);
+    context.insert("has_pending", &trash_items.iter().any(|file| file.pending));
     if can_upload {
         context.insert("management_url", &management_url(path));
         context.insert("trash_items", &trash_items);
@@ -273,7 +285,8 @@ pub async fn show(
 ) -> AppResult {
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
     let trash_notice = if query.trashed == Some(1) { Some(TrashAction::Trash) }
-        else if query.restored == Some(1) { Some(TrashAction::Restore) } else { None };
+        else if query.restored == Some(1) { Some(TrashAction::Restore) }
+        else if query.purged == Some(1) { Some(TrashAction::Purge) } else { None };
     render_list(&state, &storage, &path, &headers, query.uploaded == Some(1),
         query.replaced == Some(1), query.format.as_deref() == Some("json"), None, None, trash_notice).await
 }
@@ -529,6 +542,9 @@ pub struct ManageForm {
 
 fn trash_problem(error: PublishError) -> FormProblem {
     match error {
+        PublishError::PurgeDurability => (StatusCode::CONFLICT, "L'eliminazione definitiva richiede un database SQLite persistente con journal e synchronous EXTRA (FULL è sufficiente in modalità WAL)."),
+        PublishError::PurgePending => (StatusCode::SERVICE_UNAVAILABLE, "Eliminazione definitiva avviata, ma non confermata sullo storage. Controlla il cestino e, se presente, completa l'eliminazione."),
+        PublishError::Forbidden => (StatusCode::FORBIDDEN, "Non hai i permessi per questa operazione."),
         PublishError::Conflict => (StatusCode::CONFLICT, "L'allegato è cambiato o non è più disponibile. Controlla l'elenco."),
         PublishError::ReferenceIndexIncomplete => (StatusCode::CONFLICT, "L'indice dei riferimenti non è completo. Occorre rigenerare la cache delle pagine."),
         PublishError::Storage(_) | PublishError::InvalidImage | PublishError::InconsistentMetadata => {
@@ -566,7 +582,8 @@ async fn confirm_management(
         .map(|(id, path)| usage_page(page.id, id, path)).collect::<Vec<_>>();
     let image_url = match action {
         TrashAction::Trash => format!("/~media/{id}/{}", preview.file_name),
-        TrashAction::Restore => format!("/~media-cestino/{id}"),
+        TrashAction::Restore | TrashAction::Purge if !preview.pending => format!("/~media-cestino/{id}"),
+        TrashAction::Restore | TrashAction::Purge => String::new(),
     };
     let mut context = page_view_context(path, &page.title, "", "");
     insert_navigation_context(&mut context, Some(user));
@@ -581,6 +598,16 @@ async fn confirm_management(
     context.insert("target_id", &id);
     context.insert("action", &action.as_str());
     context.insert("is_restore", &(action == TrashAction::Restore));
+    context.insert("is_purge", &(action == TrashAction::Purge));
+    context.insert("pending", &preview.pending);
+    let (label, question) = match action {
+        TrashAction::Trash => ("Cestina", "Cestinare"),
+        TrashAction::Restore => ("Ripristina", "Ripristinare"),
+        TrashAction::Purge if preview.pending => ("Completa eliminazione", "Completare l'eliminazione di"),
+        TrashAction::Purge => ("Elimina definitivamente", "Eliminare definitivamente"),
+    };
+    context.insert("action_label", &label);
+    context.insert("action_question", &question);
     context.insert("active", &preview.active);
     context.insert("file_name", &preview.file_name);
     context.insert("image_url", &image_url);
@@ -604,7 +631,9 @@ pub async fn manage_show(
         return Ok(no_store((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response()));
     };
     let page = owner(&state, &path).await?;
-    if !may_upload(&page, Some(&user)) {
+    if !may_upload(&page, Some(&user)) ||
+        (query.action == TrashAction::Purge && !can_edit_protected(user.role))
+    {
         return Ok(no_store((StatusCode::FORBIDDEN, "Non hai i permessi per gestire gli allegati.").into_response()));
     }
     confirm_management(&state, &storage, &path, &headers, &page, &user, query.action, query.id, false).await
@@ -623,6 +652,7 @@ pub async fn manage_apply(
     };
     let page = owner(&state, &path).await?;
     if !may_upload(&page, Some(&user)) ||
+        (form.action == TrashAction::Purge && !can_edit_protected(user.role)) ||
         attachment_form_token(&headers, page.id).as_deref() != Some(form.csrf.as_str())
     {
         return Ok(no_store((StatusCode::FORBIDDEN, "Permessi o sessione non validi.").into_response()));
@@ -636,7 +666,11 @@ pub async fn manage_apply(
         form.action, form.id, &scope, &form.confirmation).await
     {
         Ok(()) => {
-            let notice = match form.action { TrashAction::Trash => "trashed=1", TrashAction::Restore => "restored=1" };
+            let notice = match form.action {
+                TrashAction::Trash => "trashed=1",
+                TrashAction::Restore => "restored=1",
+                TrashAction::Purge => "purged=1",
+            };
             Ok(no_store(Redirect::to(&format!("{}?{notice}", service_url(&path))).into_response()))
         }
         Err(PublishError::Conflict) => {

@@ -127,6 +127,29 @@ impl MediaStorage {
         fs::remove_file(self.path_for(key)?)
     }
 
+    /// Complete a confirmed pending purge. The caller must hold the SQLite
+    /// write guard for the still-reserved key; never use on an active blob.
+    /// Missing is success: a previous attempt may have unlinked it before
+    /// crashing. Sync the directory before allowing the pending row to vanish.
+    pub(crate) fn purge_pending_file(&self, key: &str) -> io::Result<()> {
+        let path = self.path_for(key)?;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(_) => return Err(invalid("Il file da eliminare non è un file regolare")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
+        Ok(())
+    }
+
     /// Write a new immutable blob, never replacing an existing path.
     /// Must be called off the async executor's worker threads.
     /// A crash before metadata commit can leave an orphan; no file is made

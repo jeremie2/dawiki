@@ -39,6 +39,10 @@ pub enum PublishError {
     Forbidden,
     Conflict,
     ReferenceIndexIncomplete,
+    /// A confirmed irreversible deletion needs retry/verification.
+    PurgePending,
+    /// Unsafe database durability settings; do not mark or unlink.
+    PurgeDurability,
     Storage(io::Error),
     Database(sqlx::Error),
     Worker(tokio::task::JoinError),

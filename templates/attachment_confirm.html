@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}{% if is_restore %}Ripristina{% else %}Cestina{% endif %} allegato: {{ title }} - DaWiki{% endblock title %}
-{% block page_title %}{% if is_restore %}Ripristina{% else %}Cestina{% endif %} allegato: {{ title }}{% endblock page_title %}
+{% block title %}{{ action_label }} allegato: {{ title }} - DaWiki{% endblock title %}
+{% block page_title %}{{ action_label }} allegato: {{ title }}{% endblock page_title %}
 
 {% block breadcrumb %}
     {% for item in breadcrumb %}
         <a href="{{ item.href }}">{{ item.label }}</a> /
     {% endfor %}
     <a href="{{ attachments_url }}">Allegati</a> /
-    <span aria-current="page">{% if is_restore %}Ripristina{% else %}Cestina{% endif %}</span>
+    <span aria-current="page">{{ action_label }}</span>
 {% endblock breadcrumb %}
 
 {% block content %}
@@ -18,14 +18,27 @@
     {% endif %}
 
     <section class="attachment-replacement" aria-labelledby="manage-heading">
-        <h2 id="manage-heading">{% if is_restore %}Ripristinare{% else %}Cestinare{% endif %} {{ file_name }}?</h2>
-        <div class="attachment-confirm-image">
+        <h2 id="manage-heading">{{ action_question }} {{ file_name }}?</h2>
+        <div class="{% if not pending %}attachment-confirm-image{% endif %}">
+            {% if not pending %}
             <a class="attachment-preview" href="{{ image_url }}" target="_blank" rel="noopener">
                 <img src="{{ image_url }}" alt="Anteprima di {{ file_name }}">
             </a>
+            {% endif %}
             <div>
                 <p>{{ file_name }} · {{ size_label }}</p>
-                {% if is_restore %}
+                {% if is_purge %}
+                    {% if pending %}
+                        <p class="attachment-pending-text">L'eliminazione è già stata confermata. Completa la cancellazione del file fisico in sospeso.</p>
+                    {% else %}
+                        <p class="attachment-pending-text"><strong>Questa operazione è irreversibile.</strong> La copia selezionata verrà eliminata dal cestino e non sarà più recuperabile da DaWiki.</p>
+                    {% endif %}
+                    {% if active %}
+                        <p>L'immagine attiva con lo stesso nome e il suo URL rimarranno invariati.</p>
+                    {% else %}
+                        <p>Non c'è un'immagine attiva. I riferimenti rimarranno invariati e potranno tornare a funzionare con un nuovo caricamento omonimo o con il ripristino di un'altra copia, se presente.</p>
+                    {% endif %}
+                {% elif is_restore %}
                     {% if active %}
                         <p>L'immagine attualmente attiva sarà spostata nel cestino. Il file recuperato diventerà l'unica immagine disponibile allo stesso URL.</p>
                     {% else %}
@@ -38,7 +51,7 @@
         </div>
 
         {% if used_by | length > 0 %}
-            <p>Pagine interessate:</p>
+            <p>{% if is_purge %}Guide che utilizzano l'URL pubblico:{% else %}Pagine interessate:{% endif %}</p>
             <ul class="attachment-usage">
             {% for usage in used_by %}
                 <li><a href="{{ usage.url }}" target="_blank" rel="noopener">{{ usage.path }}</a>{% if usage.this_page %} (questa pagina){% endif %}</li>
@@ -54,7 +67,7 @@
             <input type="hidden" name="id" value="{{ target_id }}">
             <input type="hidden" name="confirmation" value="{{ confirmation }}">
             <a class="attachment-action" href="{{ attachments_url }}">Annulla</a>
-            <button type="submit" class="diff-submit">{% if is_restore %}Ripristina{% else %}Cestina{% endif %}</button>
+            <button type="submit" class="diff-submit{% if is_purge %} attachment-danger{% endif %}">{{ action_label }}</button>
         </form>
     </section>
 </article>
