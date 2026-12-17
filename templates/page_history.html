@@ -11,7 +11,7 @@
 {% endblock %}
 
 {% block content %}
-<article class="wiki-content">
+<article class="wiki-content revision-list-page">
     <p><a href="{{ page_url }}">Torna alla pagina</a></p>
     {% if revisions | length > 0 %}
         <form method="get" action="/~diff/{{ path }}">

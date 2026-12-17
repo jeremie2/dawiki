@@ -330,7 +330,7 @@ button {
         color: #ca9876;
     }
 
-    /* Notes share the pale blue background of the page exterior. */
+    /* Notes use a pale blue background in the light theme. */
     .wiki-content blockquote,
     #preview blockquote {
         background-color: #c2d2ee;
@@ -345,6 +345,29 @@ button {
     .wiki-content table a,
     #preview table a {
         color: #fff;
+    }
+
+    /* History and recent changes are service lists, not guide tables. */
+    .wiki-content.revision-list-page table {
+        background-color: #fcfcfc;
+        border-color: #fcfcfc;
+        box-shadow: 0 1px 4px #959595;
+        color: #333;
+    }
+
+    .wiki-content.revision-list-page :is(th, td) {
+        background-color: #fcfcfc;
+        border-color: #d4d4d4;
+    }
+
+    .wiki-content.revision-list-page table a {
+        color: #333;
+    }
+
+    .wiki-content.revision-list-page :is(td, th) code:not(pre code) {
+        background-color: #f1e8e3;
+        color: #cb650a;
+        border: none;
     }
 
     /* A note link on a light surface stays dark. */
@@ -396,6 +419,11 @@ button {
 .diff-text { white-space: pre; tab-size: 4; padding-right: 1ch; }
 .diff-removed { background: #49282d; color: #ffd5d5; }
 .diff-added { background: #203d2d; color: #d1f5d9; }
+@media (prefers-color-scheme: light) {
+    .revision-diff { background: #f5f5f5; color: #222; }
+    .diff-removed { background: #fce1e1; color: #721c24; }
+    .diff-added { background: #dff3e3; color: #18552a; }
+}
 
 /* Restore confirmation. */
 .restore-panel form { display: grid; gap: 10px; }
@@ -510,6 +538,12 @@ button {
 .attachment-message { margin: 16px 0; padding: 12px 14px; border-radius: 6px; border: 1px solid; }
 .attachment-success { color: #cbf4d0; background: #233b2a; border-color: #6ea47a; }
 .attachment-error { color: #ffe2e2; background: #4a2929; border-color: #cb7a7a; }
+
+@media (prefers-color-scheme: light) {
+    .attachment-url-controls input { background: #fcfcfc; color: #333; }
+    .attachment-success { color: #18552a; background: #dff3e3; border-color: #6ea47a; }
+    .attachment-error { color: #721c24; background: #fce1e1; border-color: #cb7a7a; }
+}
 @media (max-width: 650px) {
     .attachment-item { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     .attachment-upload { padding: 12px; }
@@ -582,6 +616,10 @@ button {
 }
 .attachments-page .attachment-replacement h2 { margin: 0 0 14px; font-size: 1.2em; overflow-wrap: anywhere; }
 .attachments-page .attachment-replacement .attachment-manage-actions { margin-top: 16px; }
+
+@media (prefers-color-scheme: light) {
+    .wiki-content a.attachment-action { border-color: #cc5826; }
+}
 @media (max-width: 650px) {
     .attachment-confirm-image { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
@@ -597,4 +635,10 @@ button {
 }
 @media (prefers-color-scheme: light) {
     .attachment-pending-text { color: #721c24; }
+    .wiki-content a.attachment-action.attachment-danger,
+    .attachment-manage-actions button.attachment-danger {
+        color: #721c24;
+        border-color: #cb7a7a;
+        background: #fce1e1;
+    }
 }
