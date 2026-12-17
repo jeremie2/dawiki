@@ -19,7 +19,9 @@
 }
 
 body {
-    margin: 0 20px 20px;
+    width: calc(100% - 40px);
+    max-width: 1440px;
+    margin: 0 auto 20px;
     font-family: sans-serif;
     font-size: 18px;
     background-color: #151515;
