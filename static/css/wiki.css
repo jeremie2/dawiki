@@ -100,13 +100,6 @@ button {
     padding: 0;
 }
 
-.wiki-content blockquote p {
-    color: #d6d6d6;
-    margin-top: 15px;
-    margin-bottom: 15px;
-    padding: 10px 20px;
-}
-
 /* ################################### */
 /* ####### WIKI CONTENT DETAIL ####### */
 /* ################################### */
@@ -210,7 +203,7 @@ button {
 .wiki-content blockquote,
 #preview blockquote {
     margin: 16px 0;
-    padding: 12px 20px;
+    padding: 8px 14px;
     background-color: #4a5561;
     border-radius: 10px;
     color: #d6d6d6;
@@ -218,7 +211,7 @@ button {
 
 .wiki-content blockquote p,
 #preview blockquote p {
-    margin: 8px 0;
+    margin: 4px 0;
     color: #d6d6d6;
 }
 
@@ -285,144 +278,82 @@ button {
         background-color: #d9e0ec;
         color: #333;
     }
-    
-    :root {
-    --panel-background: #353647;
-}
-
-    pre {
-        background-color: #fcfcfc;
-        border: 1px solid #fcfcfc;
-        box-shadow: 0 2px 5px #cdcdcd;
-    }
-
-    code {
-        color: #cb650a;
-        background-color: #fcfcfc;
-        border: 1px solid #e1b499;
-    }
-
-    pre code {
-        color: #333;
-    }
-
-    td code {
-        border: none;
-        background-color: #f1e8e3;
-    }
-
-    table {
-        background-color: #fcfcfc;
-        border: 2px solid #fcfcfc;
-        box-shadow: 0 1px 4px #959595;
-    }
-
-    td,
-    th {
-        border: 1pt solid #d4d4d4;
-        padding: 5px;
-    }
-
-    button {
-        background-color: #f6f5f5;
-        color: #333;
-    }
-
-    blockquote {
-        background-color: #dfecfb;
-        color: #333;
-        box-shadow: 0 2px 5px #cdcdcd;
-    }
-
-    blockquote p {
-        color: #333;
-    }
 
     .wiki-content {
         background-color: #f0f0f0;
         color: #333;
     }
 
+    /* Readable text on the light surfaces; dark components keep their palette. */
+    a,
     .wiki-content a,
     #preview a {
-        color: #000000;
-        text-decoration-color: #ec8314;
+        color: #333;
     }
 
-    .wiki-content code,
-    #preview code {
+    /* Dark code blocks with a slightly lighter surface in the light theme. */
+    .wiki-content pre:not([class*="language-"]),
+    #preview pre:not([class*="language-"]),
+    .wiki-content pre[class*="language-"],
+    #preview pre[class*="language-"] {
+        background-color: #323346;
+    }
+
+    /* Inline code outside tables and code blocks: original light palette. */
+    .wiki-content code:not(pre code, table code),
+    #preview code:not(pre code, table code) {
         background-color: #fcfcfc;
         border-color: #e1b499;
         color: #cb650a;
     }
 
-    .wiki-content pre:not([class*="language-"]),
-    #preview pre:not([class*="language-"]) {
-        background-color: #fcfcfc;
-        border: 1px solid #fcfcfc;
-        box-shadow: 0 2px 5px #cdcdcd;
-    }
-
-    .wiki-content pre:not([class*="language-"]) code,
-    #preview pre:not([class*="language-"]) code {
-        color: #333333;
-    }
-
     .wiki-content table,
     #preview table {
-        background-color: #fcfcfc;
-        border-color: #fcfcfc;
-        box-shadow: 0 1px 4px #959595;
+        background-color: #323346;
+        border-color: #323346;
+        color: #e1e1e1;
     }
 
     .wiki-content th,
     .wiki-content td,
     #preview th,
     #preview td {
-        background-color: #fcfcfc;
-        border-color: #d4d4d4;
+        background-color: #323346;
+        border-color: #626376;
     }
 
-    .wiki-content td code,
-    #preview td code {
-        background-color: #f1e8e3;
+    /* Keep inline code inside dark table cells dark and legible. */
+    .wiki-content :is(td, th) code:not(pre code),
+    #preview :is(td, th) code:not(pre code) {
+        background-color: #272734;
+        border: none;
+        color: #ca9876;
     }
 
+    /* Notes share the pale blue background of the page exterior. */
     .wiki-content blockquote,
     #preview blockquote {
-        background-color: #dfecfb;
-        color: #333333;
-        box-shadow: 0 2px 5px #cdcdcd;
+        background-color: #c2d2ee;
+        color: #333;
     }
 
-    .wiki-content blockquote p,
-    #preview blockquote p {
-        color: #333333;
+    .wiki-content blockquote :is(p, strong):not(table *, pre *),
+    #preview blockquote :is(p, strong):not(table *, pre *) {
+        color: #333;
     }
 
-    .wiki-content blockquote strong,
-    #preview blockquote strong {
-        color: #333333;
+    .wiki-content table a,
+    #preview table a {
+        color: #fff;
     }
 
-    .wiki-content pre[class*="language-"],
-    #preview pre[class*="language-"] {
-        background-color: #fcfcfc;
-        border-radius: 10px;
-    }
-
-    .wiki-content pre[class*="language-"] code,
-    #preview pre[class*="language-"] code {
-        background-color: transparent;
-        border: none;
-        color: inherit;
-    }
-
-    .error-card {
-        background-color: #f0f0f0;
+    /* A note link on a light surface stays dark. */
+    .wiki-content blockquote a:not(table *, pre *),
+    #preview blockquote a:not(table *, pre *) {
         color: #333;
     }
 }
+
 
 /* Metadata banner for a numbered revision. */
 .revision-notice {
@@ -465,11 +396,6 @@ button {
 .diff-text { white-space: pre; tab-size: 4; padding-right: 1ch; }
 .diff-removed { background: #49282d; color: #ffd5d5; }
 .diff-added { background: #203d2d; color: #d1f5d9; }
-@media (prefers-color-scheme: light) {
-    .revision-diff { background: #f5f5f5; color: #222; }
-    .diff-removed { background: #fce1e1; color: #721c24; }
-    .diff-added { background: #dff3e3; color: #18552a; }
-}
 
 /* Restore confirmation. */
 .restore-panel form { display: grid; gap: 10px; }
@@ -584,11 +510,6 @@ button {
 .attachment-message { margin: 16px 0; padding: 12px 14px; border-radius: 6px; border: 1px solid; }
 .attachment-success { color: #cbf4d0; background: #233b2a; border-color: #6ea47a; }
 .attachment-error { color: #ffe2e2; background: #4a2929; border-color: #cb7a7a; }
-@media (prefers-color-scheme: light) {
-    .attachment-url-controls input { background: #fcfcfc; color: #333; }
-    .attachment-success { color: #18552a; background: #dff3e3; border-color: #6ea47a; }
-    .attachment-error { color: #721c24; background: #fce1e1; border-color: #cb7a7a; }
-}
 @media (max-width: 650px) {
     .attachment-item { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     .attachment-upload { padding: 12px; }
@@ -609,12 +530,6 @@ button {
 .wiki-content img.img-shadow,
 #preview img.img-shadow {
     box-shadow: 0 4px 12px rgba(0, 0, 0, .6);
-}
-@media (prefers-color-scheme: light) {
-    .wiki-content img.img-shadow,
-    #preview img.img-shadow {
-        box-shadow: 0 4px 12px rgba(0, 0, 0, .25);
-    }
 }
 
 /* Confirmation of a shared image replacement, on the service page and in
@@ -667,9 +582,6 @@ button {
 }
 .attachments-page .attachment-replacement h2 { margin: 0 0 14px; font-size: 1.2em; overflow-wrap: anywhere; }
 .attachments-page .attachment-replacement .attachment-manage-actions { margin-top: 16px; }
-@media (prefers-color-scheme: light) {
-    .wiki-content a.attachment-action { border-color: #cc5826; }
-}
 @media (max-width: 650px) {
     .attachment-confirm-image { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
@@ -685,10 +597,4 @@ button {
 }
 @media (prefers-color-scheme: light) {
     .attachment-pending-text { color: #721c24; }
-    .wiki-content a.attachment-action.attachment-danger,
-    .attachment-manage-actions button.attachment-danger {
-        color: #721c24;
-        border-color: #cb7a7a;
-        background: #fce1e1;
-    }
 }

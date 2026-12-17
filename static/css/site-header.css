@@ -316,11 +316,6 @@
 /* ################################### */
 
 @media screen and (prefers-color-scheme: light) {
-    .site-search input {
-        background: #fff;
-        color: black;
-    }
-
     .page-title {
         color: #222222;
     }
@@ -338,7 +333,7 @@
         color: #084298;
     }
 
-    /* Only the ordinary metadata bar changes with the theme. */
+    /* Restore the original light palette for ordinary guide metadata. */
     .guide-metadata-bar:not(.guide-metadata-pro):not(.guide-metadata-obsolete) {
         background: #f5faff;
         color: #d05d19;
@@ -347,15 +342,8 @@
     .guide-metadata-bar:not(.guide-metadata-pro):not(.guide-metadata-obsolete) a {
         color: #0e5fc1;
     }
-
-    .guide-metadata-pro {
-        background: #b65a23;
-    }
-
-    .guide-metadata-obsolete {
-        background: #a82727;
-    }   
 }
+
 
 /* ################################### */
 /* ########### RESPONSIVE ############ */

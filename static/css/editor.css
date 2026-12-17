@@ -193,18 +193,6 @@
     cursor: pointer;
 }
 
-@media (prefers-color-scheme: light) {
-    #page-path,
-    #revision-comment {
-        background: #fff;
-        color: #222;
-    }
-
-    #page-path::placeholder,
-    #revision-comment::placeholder {
-        color: #666;
-    }
-}
 
 .view-toggle-bar button,
 .editor-actions button,
@@ -263,13 +251,16 @@
 /* ############ LIGHT MODE ########### */
 /* ################################### */
 
+/* The rendered preview mirrors the page; the input and panels stay dark. */
 @media screen and (prefers-color-scheme: light) {
-    #markdown-input,
     #preview {
         background-color: #f0f0f0;
         color: #333;
     }
+
+    
 }
+
 
 .edit-lock-status {
     background-color: var(--panel-background, #1d1e29);
@@ -410,16 +401,6 @@
     color: #b8b8b8;
 }
 
-@media (prefers-color-scheme: light) {
-    #metadata-forum-url {
-        background: #fff;
-        color: #222;
-    }
-
-    #metadata-forum-url::placeholder {
-        color: #666;
-    }
-}
 
 /* Image insertion: compact modal, without leaving the editing draft. */
 .editor-image-dialog {
@@ -503,38 +484,3 @@
 .editor-image-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .editor-image-dialog :disabled { opacity: .6; cursor: not-allowed; }
 
-/* Follow the wiki's light theme without changing the other editor panels. */
-@media (prefers-color-scheme: light) {
-    .editor-image-dialog {
-        color-scheme: light;
-        color: #333;
-        background: #f0f0f0;
-        border-color: #cc5826;
-    }
-    .editor-image-dialog::backdrop { background: rgba(0, 0, 0, .45); }
-    .editor-image-dialog input:not([type=checkbox]),
-    .editor-image-dialog select {
-        background: #fcfcfc;
-        color: #333;
-        border-color: #888;
-    }
-    .editor-image-dialog input::placeholder { color: #666; }
-    .editor-image-dialog .attachment-replacement a {
-        color: #000;
-        text-decoration-color: #ec8314;
-    }
-    .editor-image-dialog .diff-submit,
-    .editor-image-dialog input[type=file]::file-selector-button {
-        background: #f6f5f5;
-        color: #333;
-        border: 1px solid #cc5826;
-        border-radius: 6px;
-    }
-    .editor-image-dialog .diff-submit:focus-visible,
-    .editor-image-dialog input:focus-visible,
-    .editor-image-dialog select:focus-visible {
-        outline: 2px solid #b65020;
-        outline-offset: 2px;
-    }
-    .editor-image-attachments { border-bottom-color: #aaa; }
-}
