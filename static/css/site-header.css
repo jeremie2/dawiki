@@ -61,7 +61,7 @@
 .page-title {
     margin: 0;
     color: var(--panel-text);
-    font-size: clamp(1.875rem, calc(1.625rem + 1vw), 2.375rem);
+    font-size: clamp(2rem, calc(1.625rem + 2vw), 3.125rem);
     text-align: left;
     overflow-wrap: anywhere;
     font-weight: 700;

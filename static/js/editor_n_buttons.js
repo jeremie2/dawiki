@@ -311,12 +311,15 @@ btnPreview.addEventListener('click', () => changeView('only-preview', btnPreview
 const editorForm = document.getElementById("page-editor-form");
 const initialMarkdown = markdownInput.value;
 const initialPath = getPagePath();
+const customTitleInput = document.getElementById("page-custom-title");
+const initialCustomTitle = customTitleInput.value;
 const initialComment = document.getElementById("revision-comment").value;
 let saving = false;
 
 function hasUnsavedChanges() {
     return markdownInput.value !== initialMarkdown ||
         getPagePath() !== initialPath ||
+        customTitleInput.value !== initialCustomTitle ||
         document.getElementById("revision-comment").value !== initialComment ||
         guideMetadata.hasChanges();
 }
@@ -359,9 +362,10 @@ async function savePage() {
 
     if (!guideMetadata.reportValidity()) return;
 
-    // Persist the original Markdown, editorial metadata and revision comment, never preview HTML.
+    // Persist the title, original Markdown, metadata and comment, never preview HTML.
     const payload = {
         path: pagePath,
+        custom_title: customTitleInput.value,
         markdown: markdownInput.value,
         comment: document.getElementById("revision-comment").value.trim(),
         metadata: guideMetadata.read()
@@ -381,6 +385,7 @@ async function savePage() {
 
     saving = true;
     guideMetadata.setEditable(false);
+    customTitleInput.readOnly = true;
     let saved = false;
     document.getElementById("btn-save").disabled = true;
     document.getElementById("btn-cancel").disabled = true;
@@ -430,6 +435,7 @@ async function savePage() {
             editLease.finishSave(saved);
         } else {
             guideMetadata.setEditable(!saved);
+            customTitleInput.readOnly = saved;
             document.getElementById("btn-save").disabled = false;
             document.getElementById("btn-cancel").disabled = false;
         }

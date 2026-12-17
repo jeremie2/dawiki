@@ -157,6 +157,7 @@
 }
 
 #page-path,
+#page-custom-title,
 #revision-comment {
     width: 100%;
     box-sizing: border-box;
@@ -169,6 +170,7 @@
 }
 
 #page-path::placeholder,
+#page-custom-title::placeholder,
 #revision-comment::placeholder {
     color: #b8b8b8;
 }
@@ -195,12 +197,14 @@
 
 @media (prefers-color-scheme: light) {
     #page-path,
+    #page-custom-title,
     #revision-comment {
         background: #fff;
         color: #222;
     }
 
     #page-path::placeholder,
+    #page-custom-title::placeholder,
     #revision-comment::placeholder {
         color: #666;
     }

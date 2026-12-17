@@ -9,14 +9,14 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path,
+use crate::{app_state::AppState, edit_locks, error::AppError, page_path::{normalize_page_path, page_title_from_path},
     page_metadata::{self, EditorMetadata, MetadataInput}, revision_store};
 use crate::render_cache::PreparedRender;
 use super::{
     auth::{current_user, edit_form_token},
     pages::{
         can_edit_protected, insert_navigation_context,
-        normalize_revision_comment, page_editor_context, render_template,
+        normalize_custom_title, normalize_revision_comment, page_editor_context, render_template,
         AppResult, SavePageResponse,
     },
 };
@@ -33,28 +33,31 @@ pub async fn show_edit_form(
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let mut tx = state.database.begin().await?;
-    let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
-        "SELECT p.id, p.markdown, p.is_protected,
+    let row = sqlx::query_as::<_, (i64, String, String, i64, i64)>(
+        "SELECT p.id, p.title, p.markdown, p.is_protected,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p WHERE p.path = ?",
     )
     .bind(&path)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((page_id, markdown, protection, base_revision)) = row else {
+    let Some((page_id, title, markdown, protection, base_revision)) = row else {
         return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
     };
     if protection != 0 && !can_edit_protected(user.role) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
 
-    // Read the text, base revision and metadata in one consistent snapshot.
+    // Read title, text, base revision and metadata in one consistent snapshot.
     let metadata = page_metadata::load_current(&mut *tx, page_id).await?;
     let editor_metadata = EditorMetadata::load(&mut *tx, &metadata).await?;
     let recent_comments = revision_store::recent_comments(&mut *tx, user.id).await?;
     tx.commit().await?;
 
     let mut context = page_editor_context(&format!("Modifica /{path}"), "edit", &path, &markdown);
+    if title != page_title_from_path(&path) {
+        context.insert("custom_title", &title);
+    }
     insert_navigation_context(&mut context, Some(&user));
     context.insert("editor_metadata", &editor_metadata);
     context.insert("recent_comments", &recent_comments);
@@ -185,6 +188,8 @@ pub async fn release_lock(
 pub struct EditPagePayload {
     markdown: String,
     #[serde(default)]
+    custom_title: Option<String>,
+    #[serde(default)]
     comment: String,
     #[serde(default)]
     metadata: Option<MetadataInput>,
@@ -210,6 +215,10 @@ pub async fn update_page(
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let comment = normalize_revision_comment(&payload.comment)?;
+    // Omission preserves a stored title (older editors); an empty string resets it.
+    let title = payload.custom_title.as_deref()
+        .map(|value| normalize_custom_title(value, &path))
+        .transpose()?;
     // CPU work before the write transaction; the lease is still checked below.
     let prepared = PreparedRender::new(&payload.markdown)?;
     let mut tx = state.database.begin().await?;
@@ -228,7 +237,7 @@ pub async fn update_page(
         None => None,
     };
     revision_store::update_snapshot(
-        &mut tx, page_id, None, &prepared, metadata.as_ref(), user.id, comment,
+        &mut tx, page_id, title.as_deref(), &prepared, metadata.as_ref(), user.id, comment,
     ).await?;
     tx.commit().await?;
     Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())

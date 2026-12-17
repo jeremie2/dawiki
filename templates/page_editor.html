@@ -18,8 +18,8 @@
     <script src="/static/js/prism.js"></script>
     <script src="/static/js/custom_tags.js"></script>
     <script src="/static/js/editor_metadata.js" defer></script>
-    <script src="/static/js/edit_lock.js" defer></script>
-    <script src="/static/js/editor_n_buttons.js" defer></script>
+    <script src="/static/js/edit_lock.js?v=2" defer></script>
+    <script src="/static/js/editor_n_buttons.js?v=2" defer></script>
     <script src="/static/js/attachment_confirmation.js" defer></script>
     <script src="/static/js/editor_images.js" defer></script>
 {% endblock head %}
@@ -44,8 +44,8 @@
     </div>
     <noscript>È necessario JavaScript per acquisire il blocco di modifica.</noscript>
     {% endif %}
-    {% if mode == "create" %}
     <div class="editor-path-field">
+    {% if mode == "create" %}
     <label for="page-path">Percorso della pagina</label>
     <input
         type="text"
@@ -56,8 +56,18 @@
         required
         autocomplete="off"
     >
-    </div>
     {% endif %}
+    <label for="page-custom-title">Titolo personalizzato (facoltativo)</label>
+    <input
+        type="text"
+        id="page-custom-title"
+        name="custom_title"
+        value="{{ custom_title }}"
+        placeholder="{% if mode == "edit" %}{{ default_page_title }}{% else %}Ultima parte del percorso{% endif %}"
+        maxlength="250"
+        {% if mode == "edit" %}readonly{% endif %}
+    >
+    </div>
 
 <div class="view-toggle-bar">
     <button type="button" id="btn-view-split" class="active">💻 Split view</button>

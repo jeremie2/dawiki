@@ -21,12 +21,14 @@ pub const HOME_PAGE_PATH: &str = "Documentazione";
 
 pub type AppResult = Result<Response, AppError>;
 
-/// JSON submitted by the editor: path, original Markdown and optional revision comment.
+/// JSON submitted by the editor: path, optional title, original Markdown and revision comment.
 /// Rendered HTML and page protection are server-controlled.
 #[derive(Deserialize)]
 pub struct SavePagePayload {
     pub path: String,
     pub markdown: String,
+    #[serde(default)]
+    pub custom_title: Option<String>,
     #[serde(default)]
     pub comment: String,
     #[serde(default)]
@@ -615,7 +617,7 @@ pub async fn create_page(
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
     let comment = normalize_revision_comment(&payload.comment)?;
-    let title = page_title_from_path(&path);
+    let title = normalize_custom_title(payload.custom_title.as_deref().unwrap_or_default(), &path)?;
     let prepared = PreparedRender::new(&payload.markdown)?;
 
     // The page, its rendering and its first revision must be committed together.
@@ -657,6 +659,19 @@ pub async fn create_page(
             Err(AppError::Internal(error.to_string()))
         }
     }
+}
+
+/// A blank custom title selects the last path segment. Titles are plain text.
+pub(super) fn normalize_custom_title(raw_title: &str, path: &str) -> Result<String, AppError> {
+    let title = raw_title.trim();
+    if title.is_empty() {
+        return Ok(page_title_from_path(path));
+    }
+    if title.encode_utf16().count() > 250 ||
+        title.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err(AppError::BadRequest("Il titolo deve essere su una sola riga e non superare 250 caratteri.".into()));
+    }
+    Ok(title.to_string())
 }
 
 /// Normalizes optional plain-text comments and enforces the limit on the server.
@@ -733,6 +748,8 @@ pub(super) fn page_editor_context(
     context.insert("mode", &mode);
     context.insert("path", &path);
     context.insert("markdown", &markdown);
+    context.insert("custom_title", &"");
+    context.insert("default_page_title", &page_title_from_path(path));
 
     context
 }
@@ -757,6 +774,18 @@ pub(super) fn can_edit_protected(role: UserRole) -> bool {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn custom_titles_are_optional_plain_text_and_bounded() {
+        let path = "Hardware/Video/Amd";
+        assert_eq!(normalize_custom_title("  ", path).unwrap(), "Amd");
+        assert_eq!(normalize_custom_title("  Schede video AMD – novità!  ", path).unwrap(), "Schede video AMD – novità!");
+        assert!(normalize_custom_title(&"a".repeat(250), path).is_ok());
+        assert!(normalize_custom_title(&"a".repeat(251), path).is_err());
+        assert!(normalize_custom_title("prima\ndopo", path).is_err());
+        assert!(normalize_custom_title("prima\u{2028}dopo", path).is_err());
+        assert!(normalize_custom_title(&"🦀".repeat(126), path).is_err());
+    }
 
     #[test]
     fn revision_comments_are_optional_and_bounded() {

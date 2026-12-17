@@ -42,9 +42,9 @@ function harness(mode) {
     if (mode === "create") element("page-path").value = "Prova";
     if (mode === "edit") forum.value = "https://forum.ubuntu-it.org/viewtopic.php?t=1";
     const editLease = mode === "edit" ? {
-        beginSave(){saves++;return true;},
+        beginSave(){saves++;element("page-custom-title").readOnly=true;return true;},
         credentials(){return {page_id:7,base_revision:2,token:"lease",csrf:"csrf"};},
-        finishSave(saved){finishes.push(saved);guide.setEditable(!saved);},
+        finishSave(saved){finishes.push(saved);guide.setEditable(!saved);element("page-custom-title").readOnly=saved;},
         invalidate(){guide.setEditable(false);},
         async release(){releases++;guide.setEditable(false);}
     } : null;
@@ -105,13 +105,18 @@ function harness(mode) {
     assert.equal(c.requests.length,0);
     assert.equal(c.getValidityChecks(),1);
     c.setValid(true);
+    c.element("page-custom-title").value="Schede video AMD";
     const failed=c.save();
     assert.equal(c.requests[0].url,"/~nuova");
+    assert.equal(c.requests[0].payload.custom_title,"Schede video AMD");
+    assert.equal(c.element("page-custom-title").readOnly,true);
     assert.deepEqual(c.requests[0].payload.metadata,{versions:["20.04"],forum_url:c.forum.value});
     assert.equal(c.previous.disabled,true);
     assert.equal(c.forum.readOnly,true);
     c.respond(0,400,"Indirizzo forum non valido.");
     await failed;
+    assert.equal(c.element("page-custom-title").readOnly,false);
+    assert.equal(c.element("page-custom-title").value,"Schede video AMD");
     assert.equal(c.alerts.at(-1),"Indirizzo forum non valido.");
     assert.equal(c.previous.checked,true);
     assert.equal(c.previous.disabled,false);
@@ -119,31 +124,42 @@ function harness(mode) {
     assert.match(c.forum.value,/t=123$/);
     c.previous.checked=false;c.previous.handlers.change();c.forum.value="";
     assert.equal(c.guide.hasChanges(),false);
+    c.element("page-custom-title").value="";
     const empty=c.save();
+    assert.equal(c.requests[1].payload.custom_title,"");
     assert.deepEqual(c.requests[1].payload.metadata,{versions:[],forum_url:""});
     c.respond(1,200,{redirect_url:"/Prova"});await empty;
     assert.equal(c.window.location.href,"/Prova");
 
     const e=harness("edit");
     assert.equal(e.guide.hasChanges(),false);
+    e.element("page-custom-title").value="Titolo modificato";
+    await e.cancel();
+    assert.equal(e.confirmations.length,1,"title-only changes trigger confirmation");
+    assert.equal(e.getReleases(),0);
+    e.element("page-custom-title").value="";
     e.standard.checked=true;e.standard.handlers.change();
     await e.cancel();
-    assert.equal(e.confirmations.length,1,"metadata-only changes trigger confirmation");
+    assert.equal(e.confirmations.length,2,"metadata-only changes trigger confirmation");
     assert.equal(e.getReleases(),0,"declined cancellation does not release the lease");
+    e.element("page-custom-title").value="Titolo modificato";
     const edit=e.save();
     assert.equal(e.getSaves(),1);
     assert.equal(e.requests[0].url,"/~modifica/Prova");
+    assert.equal(e.requests[0].payload.custom_title,"Titolo modificato");
     assert.deepEqual(e.requests[0].payload.metadata,{versions:["24.04","20.04"],forum_url:e.forum.value});
     assert.equal(e.requests[0].payload.token,"lease");
     assert.equal(e.requests[0].payload.base_revision,2);
     assert.equal(e.standard.disabled,true);
     e.respond(0,400,"Indirizzo non valido.");await edit;
     assert.deepEqual(e.getFinishes(),[false]);
+    assert.equal(e.element("page-custom-title").value,"Titolo modificato");
+    assert.equal(e.element("page-custom-title").readOnly,false);
     assert.equal(e.standard.checked,true);
     assert.equal(e.previous.checked,true);
     assert.equal(e.standard.disabled,false);
     e.setConfirm(true);await e.cancel();
     assert.equal(e.getReleases(),1);
     assert.equal(e.window.location.href,"/Prova");
-    console.log("PASS: metadata groups, dirty state, validation, creation/edit JSON, explicit clearing, failed save, preserved values and cancel");
+    console.log("PASS: custom titles, metadata groups, dirty state, validation, creation/edit JSON, explicit clearing, failed save, preserved values and cancel");
 })().catch(error=>{console.error(error);process.exitCode=1});

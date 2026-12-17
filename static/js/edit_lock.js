@@ -10,6 +10,7 @@ const editLease = (() => {
     const cancel = document.getElementById("btn-cancel");
     const markdown = document.getElementById("markdown-input");
     const comment = document.getElementById("revision-comment");
+    const customTitle = document.getElementById("page-custom-title");
     const formatButtons = form.querySelectorAll(".push button");
     const identity = {
         page_id: Number(form.dataset.pageId),
@@ -70,6 +71,7 @@ const editLease = (() => {
         cancel.disabled = pending || saving || closed;
         markdown.readOnly = !editable;
         comment.readOnly = !editable;
+        customTitle.readOnly = !editable;
         formatButtons.forEach(button => button.disabled = !editable);
         guideMetadata.setEditable(editable);
 

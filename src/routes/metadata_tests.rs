@@ -135,6 +135,103 @@ async fn html(response: Response) -> String {
 }
 
 #[tokio::test]
+async fn custom_titles_preserve_paths_and_are_revisioned() {
+    let state = fixture().await;
+
+    // Creation uses the custom title, without renaming the path.
+    let response = pages::create_page(
+        State(state.clone()), headers(1), Json(serde_json::from_value(json!({
+            "path": "Hardware/Video/Amd", "markdown": "Testo invariato",
+            "custom_title": "  Schede video AMD  "
+        })).unwrap()),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response_json: Value = serde_json::from_slice(
+        &to_bytes(response.into_body(), 2_000_000).await.unwrap()
+    ).unwrap();
+    assert_eq!(response_json["redirect_url"], "/Hardware/Video/Amd");
+
+    let title: String = sqlx::query_scalar("SELECT title FROM page_revisions WHERE page_id = 1")
+        .fetch_one(&state.database).await.unwrap();
+    assert_eq!(title, "Schede video AMD");
+    let page_html = html(pages::view_page(
+        State(state.clone()), Path("Hardware/Video/Amd".into()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(page_html.contains("Schede video AMD"));
+    assert!(page_html.contains(">Hardware</a>") && page_html.contains(">Video</a>") && page_html.contains(">Amd</a>"));
+    let editor_html = html(editing::show_edit_form(
+        State(state.clone()), Path("Hardware/Video/Amd".into()), headers(1),
+    ).await.unwrap()).await;
+    assert!(editor_html.contains(r#"value="Schede video AMD""#));
+
+    // Legacy creation, and clearing a custom title, select the last path segment.
+    assert_eq!(create(&state, "Prova", None).await.unwrap().status(), StatusCode::OK);
+    let page = 2;
+    let editor_html = html(editing::show_edit_form(
+        State(state.clone()), Path("Prova".into()), headers(1),
+    ).await.unwrap()).await;
+    assert!(editor_html.contains(r#"placeholder="Prova""#));
+    assert!(editor_html.contains("name=\"custom_title\"\n        value=\"\""));
+
+    // Helper keeps the text unchanged so title-only changes are exercised.
+    async fn save_title(
+        state: &Arc<AppState>, page: i64, base: i64, token: &str, title: &str,
+    ) -> Result<Response, AppError> {
+        let headers = headers(1);
+        editing::update_page(
+            State(state.clone()), Path("Prova".into()), headers.clone(),
+            Json(serde_json::from_value(json!({
+                "page_id": page, "base_revision": base, "token": token,
+                "csrf": auth::edit_form_token(&headers).unwrap(),
+                "markdown": "Testo invariato", "custom_title": title
+            })).unwrap()),
+        ).await
+    }
+
+    let token = lease(&state, page, 1, 1).await;
+    assert!(matches!(save_title(&state, page, 1, &token, "prima\ndopo").await, Err(AppError::BadRequest(_))));
+    assert_eq!(current_number(&state, page).await, 1);
+    // Reuse the same lease after invalid input.
+    assert_eq!(save_title(&state, page, 1, &token, "Titolo <personalizzato>").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 2);
+    let rendered = html(pages::view_page(
+        State(state.clone()), Path("Prova".into()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(rendered.contains("Titolo &lt;personalizzato&gt;"));
+    assert!(!rendered.contains("Titolo <personalizzato>"));
+
+    let diff = html(pages::view_diff(
+        State(state.clone()), Path("Prova".into()),
+        Query(serde_json::from_value(json!({"old": 1, "new": 2})).unwrap()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(diff.contains("Titolo: Prova → Titolo &lt;personalizzato&gt;"));
+    assert!(diff.contains("Nessuna differenza nel sorgente Markdown."));
+    let token = lease(&state, page, 1, 2).await;
+    assert_eq!(save_title(&state, page, 2, &token, "  Titolo <personalizzato>  ").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 2);
+
+    // A client omitting custom_title must not reset it.
+    let token = lease(&state, page, 1, 2).await;
+    assert_eq!(save(&state, page, 1, 2, &token, "Testo invariato", None).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 2);
+    let token = lease(&state, page, 1, 2).await;
+    assert_eq!(save_title(&state, page, 2, &token, " ").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(current_number(&state, page).await, 3);
+
+    // The existing restore route also restores the title, even without text edits.
+    assert_eq!(restore(&state, page, 1, 3, 2).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(current_number(&state, page).await, 4);
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM page_revisions WHERE page_id = ? ORDER BY revision_number",
+    ).bind(page).fetch_all(&state.database).await.unwrap();
+    assert_eq!(titles, vec!["Prova", "Titolo <personalizzato>", "Prova", "Titolo <personalizzato>"]);
+    let snapshot: (String, String, String) = sqlx::query_as("SELECT path, title, markdown FROM pages WHERE id = ?")
+        .bind(page).fetch_one(&state.database).await.unwrap();
+    assert_eq!(snapshot, ("Prova".to_string(), "Titolo <personalizzato>".to_string(), "Testo invariato".to_string()));
+    assert_current_render(&state, page).await;
+}
+
+#[tokio::test]
 async fn metadata_only_edits_diff_and_restore_are_revisioned() {
     let state = fixture().await;
     // A different page also has revision 1 and must not share metadata.

@@ -16,7 +16,7 @@ function harness(mode = "edit") {
             parentElement: { classList: { toggle: (c,v) => classes.set(c,v) } },
             addEventListener: (name, fn) => handlers[name] = fn, textContent: "" };
     }
-    for (const id of ["page-editor-form","edit-lock-status","edit-lock-countdown","btn-edit-lock-retry","btn-save","btn-cancel","markdown-input","revision-comment","guide-metadata","metadata-forum-url","metadata-previous-count","metadata-selection-summary"])
+    for (const id of ["page-editor-form","edit-lock-status","edit-lock-countdown","btn-edit-lock-retry","btn-save","btn-cancel","markdown-input","revision-comment","page-custom-title","guide-metadata","metadata-forum-url","metadata-previous-count","metadata-selection-summary"])
         elements.set(id,element(id));
     const form=elements.get("page-editor-form");
     const standard=Object.assign(element("standard"), { value:"24.04", checked:false, dataset:{releaseSupport:"standard"}, disabled:mode==="edit" });
@@ -51,9 +51,11 @@ function harness(mode = "edit") {
     assert.equal(h.get("btn-save").disabled,true);
     assert.equal(h.standard.disabled,true);
     assert.equal(h.forum.readOnly,true);
+    assert.equal(h.get("page-custom-title").readOnly,true);
     await h.reply(0,200,{token:"first",base_revision:7,duration_seconds:300});
     assert.equal(h.get("btn-save").disabled,false);
     assert.equal(h.get("markdown-input").readOnly,false);
+    assert.equal(h.get("page-custom-title").readOnly,false);
     assert.equal(h.standard.disabled,false);
     assert.equal(h.forum.readOnly,false);
     assert.equal(h.metadata.hasChanges(),false);
@@ -69,10 +71,13 @@ function harness(mode = "edit") {
     await h.reply(1,200,{duration_seconds:300});
     h.advance(30000);h.beat();assert.equal(h.requests.length,2,"one renewal per activity");
     h.get("markdown-input").value="Bozza non salvata";
+    h.get("page-custom-title").value="Titolo non salvato";
     h.document.visibilityState="hidden";h.form.handlers.input();h.beat();assert.equal(h.requests.length,2);
     h.document.visibilityState="visible";
     h.advance(210000);assert.equal(h.classes.get("lock-warning"),true);
     h.advance(60000);assert.equal(h.get("btn-save").disabled,true);
+    assert.equal(h.get("page-custom-title").readOnly,true);
+    assert.equal(h.get("page-custom-title").value,"Titolo non salvato");
     assert.equal(h.get("markdown-input").value,"Bozza non salvata");
     assert.equal(h.standard.disabled,true);
     assert.equal(h.forum.readOnly,true);
@@ -90,12 +95,15 @@ function harness(mode = "edit") {
     assert.equal(h.previous.checked,true);
     assert.equal(h.standard.disabled,false);
     assert.equal(h.forum.readOnly,false);
+    assert.equal(h.get("page-custom-title").readOnly,false);
+    assert.equal(h.get("page-custom-title").value,"Titolo non salvato");
     assert.equal(h.lease.beginSave(),true);
+    assert.equal(h.get("page-custom-title").readOnly,true);
     assert.equal(h.standard.disabled,true);
     assert.equal(h.forum.readOnly,true);
     assert.equal(h.lease.credentials().token,"second");
     h.form.handlers.input();h.beat();assert.equal(h.requests.length,4);
-    h.lease.finishSave(false);assert.equal(h.get("btn-save").disabled,false);assert.equal(h.standard.disabled,false);assert.equal(h.forum.value,"https://forum.ubuntu-it.org/viewtopic.php?t=2");
+    h.lease.finishSave(false);assert.equal(h.get("page-custom-title").readOnly,false);assert.equal(h.get("page-custom-title").value,"Titolo non salvato");assert.equal(h.get("btn-save").disabled,false);assert.equal(h.standard.disabled,false);assert.equal(h.forum.value,"https://forum.ubuntu-it.org/viewtopic.php?t=2");
     h.advance(250000);h.get("btn-edit-lock-retry").handlers.click();assert.equal(h.requests[4].url,"/~blocco/rinnova");
     await h.reply(4,500,"Errore");assert.equal(h.get("btn-save").disabled,false);
     const releasing=h.lease.release();assert.equal(h.requests[5].payload.token,"second");await h.reply(5,204,null);await releasing;
@@ -130,5 +138,5 @@ function harness(mode = "edit") {
     assert.equal(other.get("edit-lock-status").textContent, "Revisione cambiata.");
 
     const c=harness("create");assert.equal(c.lease,null);assert.equal(c.requests.length,0);assert.equal(c.standard.disabled,false);
-    console.log("PASS: acquisition, idle, activity renewal, hidden tab, warning, expiry, draft and metadata preservation, failed and successful reacquisition, save exclusion, network error, release, create mode");
+    console.log("PASS: acquisition, idle, activity renewal, hidden tab, warning, expiry, draft, title and metadata preservation, failed and successful reacquisition, save exclusion, network error, release, create mode");
 })().catch(e=>{console.error(e);process.exitCode=1});
