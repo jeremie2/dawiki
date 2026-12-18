@@ -130,18 +130,18 @@ button {
 .wiki-content code,
 #preview code {
     display: inline-block;
-    padding: 2px 4px;
+    padding: 0px 4px;
     background-color: #1d1e29;
-    border: 1px solid #984514;
+    border: 1px solid #623216;
     border-radius: 4px;
     color: #ca9876;
     font-family: Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace;
-    font-size: 18px;
+    font-size: 16px;
     line-height: 1.4;
 }
 
 .wiki-content blockquote code {
-    background-color: #323344;
+    background-color: #414256;
     color: #e2c4af;
 }
 
@@ -307,6 +307,11 @@ button {
         background-color: #fcfcfc;
         border-color: #e1b499;
         color: #cb650a;
+    }
+
+    .wiki-content blockquote code:not(pre code, table code),
+    #preview blockquote code:not(pre code, table code) {
+        background-color: #e5eaf5;
     }
 
     .wiki-content table,
