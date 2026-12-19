@@ -5,6 +5,7 @@ pub enum PagePathError {
     Empty,
     TooLong,
     InvalidSegment(String),
+    ReservedPath(String),
 }
 
 impl fmt::Display for PagePathError {
@@ -14,6 +15,9 @@ impl fmt::Display for PagePathError {
             PagePathError::TooLong => write!(
                 formatter,
                 "Il percorso della pagina è troppo lungo."
+            ),
+            PagePathError::ReservedPath(path) => write!(
+                formatter, "Percorso riservato: “{path}”."
             ),
             PagePathError::InvalidSegment(segment) => write!(
                 formatter,
@@ -63,6 +67,25 @@ pub fn normalize_page_path(raw_path: &str) -> Result<String, PagePathError> {
     }
 
     Ok(segments.join("/"))
+}
+
+/// Canonical destinations must not shadow the site's service routes.
+/// Existing readers keep their original normalization behavior.
+pub fn normalize_writable_page_path(raw_path: &str) -> Result<String, PagePathError> {
+    let path = normalize_page_path(raw_path)?;
+    let reserved_service = raw_path.split('/').map(str::trim).find(|s| !s.is_empty())
+        .is_some_and(|s| s.starts_with('~'));
+    if reserved_service || path == "ModificheRecenti" || path == "static" || path.starts_with("static/") {
+        return Err(PagePathError::ReservedPath(path));
+    }
+    Ok(path)
+}
+
+/// Encode Unicode path segments safely for an HTTP Location header.
+pub fn encoded_page_url(path: &str) -> String {
+    let mut url = url::Url::parse("http://localhost/").expect("constant URL");
+    url.set_path(&format!("/{path}"));
+    url.path().to_owned()
 }
 
 fn normalize_segment(raw_segment: &str) -> String {
@@ -150,6 +173,16 @@ mod tests {
         let result = normalize_page_path("   ");
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn writable_paths_exclude_service_routes() {
+        for path in ["ModificheRecenti", "/static/", "static/images", "/~redirect"] {
+            assert!(normalize_writable_page_path(path).is_err());
+        }
+        assert_eq!(normalize_writable_page_path("Hardware/Unità").unwrap(), "Hardware/Unità");
+        assert_eq!(encoded_page_url("Hardware/Unità"), "/Hardware/Unit%C3%A0");
+        assert!(normalize_writable_page_path("Hardware/static").is_ok());
     }
 
     #[test]

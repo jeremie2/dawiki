@@ -4,6 +4,8 @@ pub mod editing;
 pub mod media;
 pub mod page_attachments;
 pub mod page_lifecycle;
+pub mod page_rename;
+pub mod redirects;
 
 #[cfg(test)]
 mod metadata_tests;

@@ -44,7 +44,7 @@
                 <strong>Stai visualizzando una vecchia revisione.</strong>
             {% endif %}
             <p>Revisione {{ revision.revision_number }} — <time data-relative-date datetime="{{ revision.created_at | replace(from=" ", to="T") }}Z" title="{{ revision.created_at }} (UTC)">{{ revision.created_at }} (UTC)</time> — {{ revision.author | default(value="Non disponibile") }}</p>
-            {% if revision.revision_kind == "trash" %}<p><strong>Pagina cestinata</strong></p>{% elif revision.revision_kind == "restore" %}<p><strong>Pagina ripristinata dal cestino</strong></p>{% endif %}
+            {% if revision.revision_kind == "trash" %}<p><strong>Pagina cestinata</strong></p>{% elif revision.revision_kind == "rename" %}<p><strong>Pagina rinominata</strong></p>{% elif revision.revision_kind == "restore" %}<p><strong>Pagina ripristinata dal cestino</strong></p>{% endif %}
             {% if revision.comment %}<p>Commento: {{ revision.comment }}</p>{% endif %}
             {% if page_metadata.versions %}<p>Versioni Ubuntu: {{ page_metadata.versions | join(sep=", ") }}</p>{% endif %}
             {% if page_metadata.forum_url %}<p>Discussione forum: <a href="{{ page_metadata.forum_url }}">{{ page_metadata.forum_url }}</a></p>{% endif %}

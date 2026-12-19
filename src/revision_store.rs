@@ -59,6 +59,18 @@ pub async fn record_page_lifecycle_change(
     append_revision_kind(tx, page_id, author_id, comment, kind).await
 }
 
+/// Record a rename snapshot after changing the path and automatic title.
+pub async fn record_page_rename(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    author_id: i64,
+    old_path: &str,
+    new_path: &str,
+) -> Result<(), sqlx::Error> {
+    let comment = format!("/{old_path} → /{new_path}");
+    append_revision_kind(tx, page_id, author_id, Some(&comment), "rename").await
+}
+
 async fn append_revision_kind(
     tx: &mut Transaction<'_, Sqlite>,
     page_id: i64,

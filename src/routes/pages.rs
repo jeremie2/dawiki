@@ -14,7 +14,8 @@ use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
-use crate::page_path::{normalize_page_path, page_title_from_path};
+use crate::page_path::{normalize_page_path, normalize_writable_page_path, page_title_from_path};
+use super::redirects;
 use crate::{page_metadata::{self, MetadataInput}, revision_store};
 
 pub const HOME_PAGE_PATH: &str = "Documentazione";
@@ -526,10 +527,15 @@ async fn view_page_by_path(
     };
 
     let Some(page) = page else {
-        return Err(AppError::NotFound(format!(
-            "La pagina /{} non esiste.",
-            path
-        )));
+        // Only ordinary page requests follow aliases. Editor, attachment and
+        // revision endpoints require a real canonical page path.
+        if !show_source {
+            if let Some(target) = redirects::resolve(&mut tx, path).await? {
+                tx.commit().await?;
+                return Ok(redirects::page_redirect(&target));
+            }
+        }
+        return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
     };
 
     // Read content and metadata from the same SQLite snapshot.
@@ -629,7 +635,7 @@ pub async fn create_page(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per creare pagine.").into_response());
     };
-    let path = normalize_page_path(&payload.path)
+    let path = normalize_writable_page_path(&payload.path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
     let comment = normalize_revision_comment(&payload.comment)?;
@@ -637,7 +643,10 @@ pub async fn create_page(
     let prepared = PreparedRender::new(&payload.markdown)?;
 
     // The page, its rendering and its first revision must be committed together.
-    let mut tx = state.database.begin().await?;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if redirects::alias_exists(&mut tx, &path).await? {
+        return Err(AppError::Conflict(format!("Il percorso /{path} è occupato da un redirect.")));
+    }
     let result = sqlx::query(
         "INSERT INTO pages (path, title, markdown, html, toc_html, render_version)
          VALUES (?, ?, ?, ?, ?, ?)",
@@ -749,6 +758,9 @@ pub(super) fn page_view_context(
     context.insert("page_url", &format!("/{path}"));
     context.insert("edit_url", &format!("/~modifica/{path}"));
     context.insert("lifecycle_url", &format!("/~stato-pagina/{path}"));
+    if path != HOME_PAGE_PATH {
+        context.insert("rename_url", &format!("/~rinomina/{path}"));
+    }
 
     context
 }
@@ -830,6 +842,7 @@ mod permission_tests {
 /// Adds session-dependent navigation data to a Tera context.
 pub fn insert_navigation_context(context: &mut Context, user: Option<&crate::routes::auth::CurrentUser>) {
     context.insert("authenticated", &user.is_some());
+    context.insert("can_manage_redirects", &user.is_some_and(|u| can_edit_protected(u.role)));
     if let Some(user) = user {
         context.insert("current_nickname", &user.nickname);
         context.insert("personal_page_url", &format!("/{}", user.nickname));

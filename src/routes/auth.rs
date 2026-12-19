@@ -159,6 +159,15 @@ pub fn lifecycle_form_token(headers: &HeaderMap, page_id: i64) -> Option<String>
     session_token(headers).map(|token| token_hash(&format!("page-lifecycle:{page_id}:{token}")))
 }
 
+/// Separate tokens for rename and redirect management.
+pub fn rename_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-rename:{page_id}:{token}")))
+}
+
+pub fn redirects_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-redirects:{token}")))
+}
+
 /// Upload tokens are scoped to both the session and the page identity.
 pub fn attachment_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("attachments:{page_id}:{token}")))

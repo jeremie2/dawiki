@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Gestione redirect - DaWiki{% endblock title %}
+{% block page_title %}Gestione redirect{% endblock page_title %}
+{% block content %}
+<section class="revision-notice restore-panel page-management-panel">
+    <h2>Crea un redirect</h2>
+    <form method="post" action="/~redirect">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="source-path">Percorso di origine</label>
+        <input id="source-path" name="source_path" required maxlength="255" placeholder="Hardware/Video/VecchioNome">
+        <label for="target-path">Pagina destinataria (percorso esistente)</label>
+        <input id="target-path" name="target_path" required maxlength="255" placeholder="Hardware/Video/NuovoNome">
+        <div class="restore-actions">
+            <button type="submit" class="diff-submit">Crea redirect</button>
+        </div>
+    </form>
+</section>
+<article class="wiki-content revision-list-page">
+    <h2>Redirect esistenti</h2>
+    {% if redirects | length > 0 %}
+        <p>Eliminare un redirect rende indisponibile il vecchio indirizzo, ma non elimina la pagina destinataria.</p>
+        <div class="recent-changes-table">
+            <table>
+                <thead><tr><th>Origine</th><th>Destinazione</th><th>Data</th><th>Autore</th><th>Azioni</th></tr></thead>
+                <tbody>
+                    {% for redirect in redirects %}
+                        <tr>
+                            <td><a href="/{{ redirect.source_path }}">{{ redirect.source_path }}</a></td>
+                            <td><a href="/{{ redirect.target_path }}">{{ redirect.target_path }}</a></td>
+                            <td><time data-relative-date datetime="{{ redirect.created_at | replace(from=" ", to="T") }}Z" title="{{ redirect.created_at }} (UTC)">{{ redirect.created_at }} (UTC)</time></td>
+                            <td>{{ redirect.author | default(value="Non disponibile") }}</td>
+                            <td>
+                                <form method="post" action="/~redirect/elimina">
+                                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                                    <input type="hidden" name="id" value="{{ redirect.id }}">
+                                    <button type="submit" class="diff-submit" aria-label="Elimina redirect da {{ redirect.source_path }}">Elimina</button>
+                                </form>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p>Nessun redirect presente.</p>
+    {% endif %}
+</article>
+{% endblock content %}

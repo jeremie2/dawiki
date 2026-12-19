@@ -451,12 +451,31 @@ button {
 
 /* Restore confirmation. */
 .restore-panel form { display: grid; gap: 10px; }
-.restore-panel input:not([type="hidden"]) {
+.restore-panel input:not([type="hidden"]):not([type="checkbox"]) {
     width: 100%; padding: 10px; border: 1px solid #777;
     border-radius: 6px; background: #151515; color: #e1e1e1; font: inherit;
 }
 .restore-panel input::placeholder { color: #aaa; }
 .restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; }
+
+/* Rename and redirect forms follow the light wiki palette. */
+@media (prefers-color-scheme: light) {
+    .page-management-panel {
+        --panel-background: #f0f0f0;
+        --panel-text: #333;
+        --panel-link: #0e5fc1;
+        --panel-accent: #cc5826;
+        color-scheme: light;
+    }
+    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]) {
+        background: #fcfcfc;
+        color: #333;
+        border-color: #888;
+    }
+    .page-management-panel input::placeholder { color: #666; }
+    .page-management-panel .diff-submit { background: #f6f5f5; }
+}
+
 
 /* Recent changes: keep long paths and comments inside the table. */
 .recent-changes-table { overflow-x: auto; }

@@ -6,7 +6,7 @@
     <link rel="icon" type="image/png" sizes="155x155" href="/static/favicon.png">
     <title>{% block title %}DaWiki{% endblock title %}</title>
 
-    <link rel="stylesheet" href="/static/css/wiki.css?v=3">
+    <link rel="stylesheet" href="/static/css/wiki.css?v=5">
     <link rel="stylesheet" href="/static/css/site-header.css">
     <link rel="stylesheet" href="/static/css/custom-tags.css">
     <link rel="stylesheet" href="/static/css/prism.css">
@@ -95,9 +95,11 @@
                         <a href="/ModificheRecenti">Modifiche recenti</a>
                     {% endif %}
                     {% if can_manage_lifecycle %}
+                        {% if rename_url %}<a href="{{ rename_url }}">Rinomina pagina</a>{% endif %}
                         <a href="{{ lifecycle_url }}">{% if page_trashed_at %}Ripristina pagina dal cestino{% else %}Cestina pagina{% endif %}</a>
                     {% endif %}
                     <a href="/~cestino">Cestino delle pagine</a>
+                    {% if can_manage_redirects %}<a href="/~redirect">Gestione redirect</a>{% endif %}
                     {% if authenticated %}<a href="/~nuova">Nuova pagina</a>{% endif %}
                 </nav>
             </details>
