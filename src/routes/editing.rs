@@ -15,7 +15,7 @@ use crate::render_cache::PreparedRender;
 use super::{
     auth::{current_user, edit_form_token},
     pages::{
-        can_edit_protected, insert_navigation_context,
+        can_edit_restricted, insert_navigation_context,
         normalize_custom_title, normalize_revision_comment, page_editor_context, render_template,
         AppResult, SavePageResponse,
     },
@@ -34,7 +34,7 @@ pub async fn show_edit_form(
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let mut tx = state.database.begin().await?;
     let row = sqlx::query_as::<_, (i64, String, String, i64, i64)>(
-        "SELECT p.id, p.title, p.markdown, p.is_protected,
+        "SELECT p.id, p.title, p.markdown, p.write_restricted,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p WHERE p.path = ?",
     )
@@ -44,7 +44,7 @@ pub async fn show_edit_form(
     let Some((page_id, title, markdown, protection, base_revision)) = row else {
         return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
     };
-    if protection != 0 && !can_edit_protected(user.role) {
+    if !can_edit_restricted(user.role, protection) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
 

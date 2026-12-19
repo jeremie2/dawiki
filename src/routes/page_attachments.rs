@@ -25,7 +25,7 @@ use crate::{
 
 use super::{
     auth::{attachment_confirmation_scope, attachment_form_token, current_user, CurrentUser},
-    pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult},
+    pages::{can_edit_protected, can_edit_restricted, insert_navigation_context, page_view_context, render_template, AppResult},
 };
 
 // Bound the number of bodies buffered by this route, separately from the
@@ -38,6 +38,9 @@ struct OwnerPage {
     id: i64,
     title: String,
     is_protected: i64,
+    write_restricted: i64,
+    trashed_at: Option<String>,
+    trash_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -112,7 +115,7 @@ fn size_label(bytes: u64) -> String {
 }
 
 fn may_upload(page: &OwnerPage, user: Option<&CurrentUser>) -> bool {
-    user.is_some_and(|user| page.is_protected == 0 || can_edit_protected(user.role))
+    user.is_some_and(|user| can_edit_restricted(user.role, page.write_restricted))
 }
 
 // Keep non-ASCII page paths correctly encoded for the Location HTTP header.
@@ -131,7 +134,7 @@ fn management_url(path: &str) -> String {
 }
 
 async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
-    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected FROM pages WHERE path=?")
+    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected,write_restricted,trashed_at,trash_reason FROM pages WHERE path=?")
         .bind(path).fetch_optional(&state.database).await?
         .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
 }
@@ -243,6 +246,8 @@ async fn render_list(
     context.insert("show_attachments", &true);
     context.insert("page_actions_visible", &true);
     context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("page_trashed_at", &page.trashed_at);
+    context.insert("page_trash_reason", &page.trash_reason);
     context.insert("can_edit_page", &can_upload);
     context.insert("can_upload", &can_upload);
     context.insert("attachments_url", &service_url(path));
@@ -590,6 +595,8 @@ async fn confirm_management(
     context.insert("show_attachments", &true);
     context.insert("page_actions_visible", &true);
     context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("page_trashed_at", &page.trashed_at);
+    context.insert("page_trash_reason", &page.trash_reason);
     context.insert("can_edit_page", &true);
     context.insert("attachments_url", &service_url(path));
     context.insert("management_url", &management_url(path));
@@ -690,12 +697,13 @@ mod tests {
 
     #[test]
     fn protected_page_upload_policy_and_url_encoding() {
-        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0 };
+        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0, write_restricted: 0, trashed_at: None, trash_reason: None };
         let user = CurrentUser { id: 1, nickname: "user".into(), role: UserRole::User };
         let staff = CurrentUser { id: 2, nickname: "staff".into(), role: UserRole::Staff };
         assert!(!may_upload(&page, None));
         assert!(may_upload(&page, Some(&user)));
         page.is_protected = 1;
+        page.write_restricted = 1;
         assert!(!may_upload(&page, Some(&user)));
         assert!(may_upload(&page, Some(&staff)));
         assert_eq!(service_url("Hardware/Unità"), "/~allegati/Hardware/Unit%C3%A0");

@@ -43,6 +43,9 @@ def main():
         assert_integrity(db)
         print("PASS: migration preserves existing revisions, attachments and all other data")
 
+        # The SQL guards are from the current application, not the historical migration.
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
+
         # A separate page with a known base revision and no existing lease.
         db.execute("INSERT INTO pages(id,path,title,markdown) VALUES(99,'LeaseTest','Test','A')")
         db.execute("""INSERT INTO page_revisions(page_id,revision_number,title,markdown)

@@ -47,6 +47,18 @@ pub async fn record_attachment_change(
     append_revision_kind(tx, page_id, author_id, Some(comment), "attachment").await
 }
 
+/// Record a lifecycle event after its state transition, in the same transaction.
+pub async fn record_page_lifecycle_change(
+    tx: &mut Transaction<'_, Sqlite>,
+    page_id: i64,
+    author_id: i64,
+    trashed: bool,
+    comment: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let kind = if trashed { "trash" } else { "restore" };
+    append_revision_kind(tx, page_id, author_id, comment, kind).await
+}
+
 async fn append_revision_kind(
     tx: &mut Transaction<'_, Sqlite>,
     page_id: i64,

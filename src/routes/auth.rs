@@ -154,6 +154,11 @@ pub fn edit_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("edit:{token}")))
 }
 
+/// Lifecycle form token scoped to the session and stable page identity.
+pub fn lifecycle_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-lifecycle:{page_id}:{token}")))
+}
+
 /// Upload tokens are scoped to both the session and the page identity.
 pub fn attachment_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("attachments:{page_id}:{token}")))

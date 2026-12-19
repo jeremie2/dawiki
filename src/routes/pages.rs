@@ -50,6 +50,9 @@ struct PageRow {
     html: Option<String>,
     toc_html: Option<String>,
     is_protected: i64,
+    write_restricted: i64,
+    trashed_at: Option<String>,
+    trash_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -96,6 +99,7 @@ struct RevisionSummary {
     author: Option<String>,
     created_at: String,
     comment: Option<String>,
+    revision_kind: String,
 }
 
 /// Metadata for the global recent changes list; no Markdown is loaded.
@@ -106,6 +110,7 @@ struct RecentChange {
     author: Option<String>,
     created_at: String,
     comment: Option<String>,
+    revision_kind: String,
 }
 
 /// Shows the latest saved revisions across all public pages.
@@ -114,7 +119,7 @@ pub async fn view_recent_changes(
     headers: HeaderMap,
 ) -> AppResult {
     let changes = sqlx::query_as::<_, RecentChange>(
-        "SELECT p.path, r.revision_number, u.nickname AS author, r.created_at, r.comment
+        "SELECT p.path, r.revision_number, u.nickname AS author, r.created_at, r.comment, r.revision_kind
          FROM page_revisions r
          JOIN pages p ON p.id = r.page_id
          LEFT JOIN users u ON u.id = r.author_id
@@ -141,19 +146,19 @@ pub async fn view_history(
     let path = normalize_page_path(&raw_path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
-    let page = sqlx::query_as::<_, (i64, String, i64)>(
-        "SELECT id, title, is_protected FROM pages WHERE path = ?",
+    let page = sqlx::query_as::<_, (i64, String, i64, i64, Option<String>, Option<String>)>(
+        "SELECT id, title, is_protected, write_restricted, trashed_at, trash_reason FROM pages WHERE path = ?",
     )
     .bind(&path)
     .fetch_optional(&state.database)
     .await?;
-    let Some((page_id, title, is_protected)) = page else {
+    let Some((page_id, title, is_protected, write_restricted, trashed_at, trash_reason)) = page else {
         return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
     };
 
     // LEFT JOIN keeps revisions whose original author is unknown or deleted.
     let revisions = sqlx::query_as::<_, RevisionSummary>(
-        "SELECT r.revision_number, u.nickname AS author, r.created_at, r.comment
+        "SELECT r.revision_number, u.nickname AS author, r.created_at, r.comment, r.revision_kind
          FROM page_revisions r
          LEFT JOIN users u ON u.id = r.author_id
          WHERE r.page_id = ?
@@ -170,8 +175,11 @@ pub async fn view_history(
     context.insert("show_history", &true);
     context.insert("is_protected", &(is_protected != 0));
     context.insert("can_edit_page", &user.as_ref().is_some_and(|u| {
-        is_protected == 0 || can_edit_protected(u.role)
+        can_edit_restricted(u.role, write_restricted)
     }));
+    context.insert("page_trashed_at", &trashed_at);
+    context.insert("page_trash_reason", &trash_reason);
+    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| can_edit_protected(u.role)));
     context.insert("revisions", &revisions);
     if revisions.len() >= 2 {
         context.insert("diff_old", &revisions[1].revision_number);
@@ -190,7 +198,11 @@ struct RevisionRow {
     author: Option<String>,
     created_at: String,
     comment: Option<String>,
+    revision_kind: String,
     current_revision: i64,
+    write_restricted: i64,
+    trashed_at: Option<String>,
+    trash_reason: Option<String>,
 }
 
 /// Renders a numbered revision without offering editing actions.
@@ -205,8 +217,9 @@ pub async fn view_revision(
     let mut tx = state.database.begin().await?;
     let revision = sqlx::query_as::<_, RevisionRow>(
         "SELECT r.id, r.title, r.markdown, r.revision_number, u.nickname AS author,
-                r.created_at, r.comment,
-                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision
+                r.created_at, r.comment, r.revision_kind,
+                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision,
+                p.write_restricted, p.trashed_at, p.trash_reason
          FROM pages p
          JOIN page_revisions r ON r.page_id = p.id
          LEFT JOIN users u ON u.id = r.author_id
@@ -229,13 +242,13 @@ pub async fn view_revision(
     let mut context = page_view_context(&path, &revision.title, &rendered.html, &rendered.toc_html);
     let user = current_user(&state, &headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
-    let protection = sqlx::query_scalar::<_, i64>("SELECT is_protected FROM pages WHERE path = ?")
-        .bind(&path).fetch_optional(&state.database).await?;
     if revision.revision_number < revision.current_revision && user.as_ref().is_some_and(|u| {
-        protection.is_some_and(|p| p == 0 || can_edit_protected(u.role))
+        can_edit_restricted(u.role, revision.write_restricted)
     }) {
         context.insert("restore_url", &format!("/~ripristina/{number}/{path}"));
     }
+    context.insert("page_trashed_at", &revision.trashed_at);
+    context.insert("page_trash_reason", &revision.trash_reason);
     context.insert("show_revision", &true);
     context.insert("revision", &revision);
     context.insert("page_metadata", &metadata.view());
@@ -269,7 +282,7 @@ pub async fn show_restore_form(
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
-        "SELECT p.id, p.title, p.is_protected,
+        "SELECT p.id, p.title, p.write_restricted,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p JOIN page_revisions r ON r.page_id = p.id
          WHERE p.path = ? AND r.revision_number = ?",
@@ -277,7 +290,7 @@ pub async fn show_restore_form(
     let Some((page_id, title, protection, current)) = row else {
         return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
     };
-    if protection != 0 && !can_edit_protected(user.role) {
+    if !can_edit_restricted(user.role, protection) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
     let mut connection = state.database.acquire().await?;
@@ -341,7 +354,7 @@ pub async fn restore_revision(
             "SELECT p.id,
                     (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id),
                     EXISTS (SELECT 1 FROM users u WHERE u.id = ?
-                            AND (p.is_protected = 0 OR u.role IN ('staff', 'admin')))
+                            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin')))
              FROM pages p JOIN page_revisions r ON r.page_id = p.id
              WHERE p.path = ? AND r.revision_number = ?",
         ).bind(user.id).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
@@ -368,7 +381,7 @@ const RESTORE_GUARD_SQL: &str = "UPDATE pages SET updated_at = updated_at
     WHERE path = ? AND id = ?
     AND EXISTS (
         SELECT 1 FROM users u WHERE u.id = ?
-        AND (pages.is_protected = 0 OR u.role IN ('staff', 'admin'))
+        AND (pages.write_restricted = 0 OR u.role IN ('staff', 'admin'))
     )
     AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = pages.id) = ?
     AND NOT EXISTS (SELECT 1 FROM page_edit_locks WHERE page_id = pages.id AND expires_at > CURRENT_TIMESTAMP)
@@ -485,7 +498,7 @@ async fn view_page_by_path(
     let mut tx = state.database.begin().await?;
     let page = if show_source {
         sqlx::query_as::<_, PageRow>(
-            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected
+            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected, write_restricted, trashed_at, trash_reason
              FROM pages WHERE path = ?",
         )
         .bind(path)
@@ -495,7 +508,7 @@ async fn view_page_by_path(
         // Select only the usable representation in SQLite. A cache hit must
         // not load Markdown into Rust; a miss must not load obsolete HTML.
         sqlx::query_as::<_, PageRow>(
-            "SELECT id, title, is_protected,
+            "SELECT id, title, is_protected, write_restricted, trashed_at, trash_reason,
                 CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
                      THEN NULL ELSE markdown END AS markdown,
                 CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
@@ -567,10 +580,13 @@ async fn view_page_by_path(
     context.insert("show_source", &show_source);
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
-    let allowed = user.as_ref().is_some_and(|u| page.is_protected == 0 || can_edit_protected(u.role));
+    let allowed = user.as_ref().is_some_and(|u| can_edit_restricted(u.role, page.write_restricted));
     context.insert("page_actions_visible", &true);
     context.insert("can_edit_page", &allowed);
     context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("page_trashed_at", &page.trashed_at);
+    context.insert("page_trash_reason", &page.trash_reason);
+    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| can_edit_protected(u.role)));
 
     render_template(&state.tera, if show_source { "page_source.html" } else { "page_view.html" }, context)
 }
@@ -732,6 +748,7 @@ pub(super) fn page_view_context(
     context.insert("attachments_url", &format!("/~allegati/{path}"));
     context.insert("page_url", &format!("/{path}"));
     context.insert("edit_url", &format!("/~modifica/{path}"));
+    context.insert("lifecycle_url", &format!("/~stato-pagina/{path}"));
 
     context
 }
@@ -769,6 +786,11 @@ pub(super) fn render_template(
 /// Staff and administrators may edit pages marked as protected.
 pub(super) fn can_edit_protected(role: UserRole) -> bool {
     matches!(role, UserRole::Staff | UserRole::Admin)
+}
+
+/// The derived database flag covers protection AND lifecycle state.
+pub(super) fn can_edit_restricted(role: UserRole, write_restricted: i64) -> bool {
+    write_restricted == 0 || can_edit_protected(role)
 }
 
 #[cfg(test)]

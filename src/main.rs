@@ -113,6 +113,8 @@ async fn main() {
         .route("/~ripristina/{number}/{*path}", get(routes::pages::show_restore_form).post(routes::pages::restore_revision))
         .route("/~diff/{*path}", get(routes::pages::view_diff))
         .route("/ModificheRecenti", get(routes::pages::view_recent_changes))
+        .route("/~cestino", get(routes::page_lifecycle::list))
+        .route("/~stato-pagina/{*path}", get(routes::page_lifecycle::show).post(routes::page_lifecycle::apply))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
         .route("/~allegati/{*path}",

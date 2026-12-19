@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Cestino delle pagine - DaWiki{% endblock title %}
+{% block page_title %}Cestino delle pagine{% endblock page_title %}
+
+{% block content %}
+<article class="wiki-content revision-list-page">
+    <p>Di seguito sono elencate le pagine cestinate, in attesa di eliminazione definitiva o ripristino.</p>
+    {% if trashed_pages | length > 0 %}
+        <div class="recent-changes-table">
+            <table>
+                <thead>
+                    <tr><th>Pagina</th><th>Data di cestinazione</th><th>Autore</th><th>Motivazione</th></tr>
+                </thead>
+                <tbody>
+                    {% for page in trashed_pages %}
+                        <tr>
+                            <td><a href="/{{ page.path }}">{{ page.path }}</a></td>
+                            <td><time data-relative-date datetime="{{ page.trashed_at | replace(from=" ", to="T") }}Z" title="{{ page.trashed_at }} (UTC)">{{ page.trashed_at }} (UTC)</time></td>
+                            <td>{{ page.author | default(value="Non disponibile") }}</td>
+                            <td style="overflow-wrap: anywhere">{{ page.trash_reason | default(value="—") }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p>Il cestino è vuoto.</p>
+    {% endif %}
+</article>
+{% endblock content %}

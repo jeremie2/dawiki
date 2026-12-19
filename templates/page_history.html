@@ -29,7 +29,7 @@
                         {% endif %}
                         <td><time data-relative-date datetime="{{ revision.created_at | replace(from=" ", to="T") }}Z" title="{{ revision.created_at }} (UTC)">{{ revision.created_at }} (UTC)</time></td>
                         <td>{{ revision.author | default(value="Non disponibile") }}</td>
-                        <td style="overflow-wrap: anywhere">{{ revision.comment | default(value="—") }}</td>
+                        <td style="overflow-wrap: anywhere">{% if revision.revision_kind == "trash" %}<strong>Pagina cestinata</strong>{% if revision.comment %} · {{ revision.comment }}{% endif %}{% elif revision.revision_kind == "restore" %}<strong>Pagina ripristinata dal cestino</strong>{% if revision.comment %} · {{ revision.comment }}{% endif %}{% else %}{{ revision.comment | default(value="—") }}{% endif %}</td>
                     </tr>
                 {% endfor %}
             </tbody>

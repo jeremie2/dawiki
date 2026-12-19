@@ -18,7 +18,7 @@
                             <td><time data-relative-date datetime="{{ change.created_at | replace(from=" ", to="T") }}Z" title="{{ change.created_at }} (UTC)">{{ change.created_at }} (UTC)</time></td>
                             <td><a href="/{{ change.path }}">{{ change.path }}</a></td>
                             <td>{{ change.author | default(value="Non disponibile") }}</td>
-                            <td>{{ change.comment | default(value="—") }}</td>
+                            <td>{% if change.revision_kind == "trash" %}<strong>Pagina cestinata</strong>{% if change.comment %} · {{ change.comment }}{% endif %}{% elif change.revision_kind == "restore" %}<strong>Pagina ripristinata dal cestino</strong>{% if change.comment %} · {{ change.comment }}{% endif %}{% else %}{{ change.comment | default(value="—") }}{% endif %}</td>
                             <td>
                                 <a href="/~revisione/{{ change.revision_number }}/{{ change.path }}">Rev. {{ change.revision_number }}</a>
                                 {% if change.revision_number > 1 %}
