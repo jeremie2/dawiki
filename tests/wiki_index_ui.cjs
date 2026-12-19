@@ -52,6 +52,20 @@ assert.match(toc, /href="#heading-paragraph-1">Tre/);
 assert.equal(fakeHeadings[0].id, "heading-paragraph-0");
 assert.equal(fakeHeadings[1].id, "heading-paragraph-1");
 
+// All three explicit alignments survive the actual Marked preview renderer.
+const table = preview("| Left | Center | Right | Default |\n| :--- | :---: | ---: | --- |\n| A | B | C | D |");
+for (const [align, heading, cell] of [["left", "Left", "A"], ["center", "Center", "B"], ["right", "Right", "C"]]) {
+    assert.ok(table.includes(`<th align="${align}">${heading}</th>`));
+    assert.ok(table.includes(`<td align="${align}">${cell}</td>`));
+}
+assert.ok(table.includes("<th>Default</th>"));
+assert.ok(table.includes("<td>D</td>"));
+// The stylesheet must override its default left-alignment in both views.
+const css = fs.readFileSync(path.join(__dirname, "../static/css/wiki.css"), "utf8");
+for (const align of ["left", "center", "right"]) {
+    assert.ok(css.includes(`.wiki-content :is(th, td)[align="${align}" i],\n#preview :is(th, td)[align="${align}" i] {\n    text-align: ${align};`));
+}
+
 const template = fs.readFileSync(path.join(__dirname, "../templates/page_editor.html"), "utf8");
 const editor = fs.readFileSync(path.join(__dirname, "../static/js/editor_n_buttons.js"), "utf8");
 for (const name of ["btn-ubu-version", "btn-link-forum"]) {
@@ -62,4 +76,4 @@ for (const level of [1, 2, 3]) {
     assert.ok(template.includes('id="btn-menu-' + level + '"'));
     assert.ok(editor.includes("getElementById('btn-menu-" + level + "')"));
 }
-console.log("Wiki index and retired tags: OK");
+console.log("Wiki index, retired tags and Markdown table alignment: OK");

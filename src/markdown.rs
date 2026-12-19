@@ -122,6 +122,17 @@ pub fn render_markdown(markdown: &str) -> Result<RenderedMarkdown, AppError> {
 mod tests {
     use super::*;
     fn render(s: &str) -> RenderedMarkdown { render_markdown(s).unwrap() }
+    #[test]
+    fn markdown_table_alignment_survives_sanitization() {
+        let rendered = render("| Left | Center | Right | Default |\n| :--- | :---: | ---: | --- |\n| A | B | C | D |");
+        for (alignment, heading, cell) in [("left", "Left", "A"), ("center", "Center", "B"), ("right", "Right", "C")] {
+            assert!(rendered.html.contains(&format!(r#"<th style="text-align: {alignment}">{heading}</th>"#)), "{}", rendered.html);
+            assert!(rendered.html.contains(&format!(r#"<td style="text-align: {alignment}">{cell}</td>"#)), "{}", rendered.html);
+        }
+        assert!(rendered.html.contains("<th>Default</th>"));
+        assert!(rendered.html.contains("<td>D</td>"));
+    }
+
     #[test] fn standard_markdown() { assert!(render("**ciao**").html.contains("<strong>ciao</strong>")); }
     #[test] fn index_and_heading_ids() {
         let r = render("[IND-2]\n\n# Uno\n\n## Due\n\n### Tre");

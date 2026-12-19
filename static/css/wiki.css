@@ -190,6 +190,23 @@ button {
     vertical-align: top;
 }
 
+/* Explicit HTML alignment (including Marked's preview) overrides the default.
+   Server-generated table cells use the equivalent sanitized inline alignment. */
+.wiki-content :is(th, td)[align="left" i],
+#preview :is(th, td)[align="left" i] {
+    text-align: left;
+}
+
+.wiki-content :is(th, td)[align="center" i],
+#preview :is(th, td)[align="center" i] {
+    text-align: center;
+}
+
+.wiki-content :is(th, td)[align="right" i],
+#preview :is(th, td)[align="right" i] {
+    text-align: right;
+}
+
 .wiki-content th,
 #preview th {
     font-weight: bold;

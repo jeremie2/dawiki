@@ -252,8 +252,10 @@ def case(db, storage):
 
     # These three fixtures were created directly via SQL and have empty sources.
     # Seed their known-empty derived bundle to model a fully rebuilt test wiki.
-    db.execute("""UPDATE pages SET html='',toc_html='',render_version=2
-        WHERE id IN (2,3,4) AND markdown=''""")
+    renderer_version = db.execute("SELECT render_version FROM pages WHERE id=1").fetchone()[0]
+    assert renderer_version is not None and renderer_version > 1
+    db.execute("""UPDATE pages SET html='',toc_html='',render_version=?
+        WHERE id IN (2,3,4) AND markdown=''""", (renderer_version,))
     db.commit()
 
     guide = "/GuideCondivisa"
@@ -336,11 +338,11 @@ def case(db, storage):
     expect(upload(api_path, RAW_USER, token, "new.png", second,
         confirmation=current["token"]), 409)
     expect(upload(api_path, RAW_USER, token, "editor.png", first, confirmation="bad"), 400)
-    db.execute("UPDATE pages SET render_version=1 WHERE id=4")
+    db.execute("UPDATE pages SET render_version=? WHERE id=4", (renderer_version - 1,))
     db.commit()
     assert "indice dei riferimenti non è completo" in api(upload(api_path, RAW_USER, token, "editor.png", first,
         confirmation=current["token"]), 409)["message"]
-    db.execute("UPDATE pages SET render_version=2 WHERE id=4")
+    db.execute("UPDATE pages SET render_version=? WHERE id=4", (renderer_version,))
     db.commit()
     expect(upload(api_path, RAW_USER, token, "editor.png", b"invalid image",
         confirmation=current["token"]), 400)
@@ -433,10 +435,10 @@ def case(db, storage):
     fresh = re.search(r'name="confirmation"\s+value="([a-f0-9]{64})"', stale).group(1)
     assert fresh != guard
     assert expect(request(editor_url), 200)[2] == second
-    db.execute("UPDATE pages SET render_version=1 WHERE id=4")
+    db.execute("UPDATE pages SET render_version=? WHERE id=4", (renderer_version - 1,))
     db.commit()
     assert "indice dei riferimenti non è completo" in text(expect(manage_post("trash", editor_id, fresh), 409))
-    db.execute("UPDATE pages SET render_version=2 WHERE id=4")
+    db.execute("UPDATE pages SET render_version=? WHERE id=4", (renderer_version,))
     db.commit()
     response = expect(manage_post("trash", editor_id, fresh), 303)
     assert response[1]["Location"] == LIST + "?trashed=1"

@@ -10,7 +10,7 @@ use sqlx::{Sqlite, Transaction};
 
 /// Version of the complete derived bundle: HTML, TOC and attachment references.
 /// Increment when any of the rendering/indexing rules change.
-pub const RENDER_VERSION: i64 = 2;
+pub const RENDER_VERSION: i64 = 3;
 
 /// Keep the source and its derived output together so snapshot writes cannot
 /// accidentally pair new Markdown with a rendering prepared from another page.

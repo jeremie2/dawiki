@@ -140,7 +140,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path, help="fully cached development database")
     parser.add_argument("--binary", type=Path, default=Path("target/release/dawiki"))
-    parser.add_argument("--version", type=int, default=2)
+    parser.add_argument("--version", type=int, default=3)
     args = parser.parse_args()
     original = args.database.resolve(strict=True)
     binary = args.binary.resolve(strict=True)

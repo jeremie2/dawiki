@@ -7,12 +7,17 @@ Lo storico delle revisioni continua a contenere solo il Markdown
 (e i metadati già previsti). Il normale rendering storico resta dinamico.
 
 **Aggiornamento Step 4C1 degli allegati (16 dicembre 2026):** la versione
-corrente è 2. Il bundle derivato include anche `attachment_references`,
+2 introduce l'indice dei riferimenti. Il bundle derivato include anche `attachment_references`,
 aggiornato atomicamente insieme a HTML e TOC. Il comando di rigenerazione
 ricostruisce anche l'indice degli utilizzi, senza alterare dati editoriali.
 I numeri 1 nei precedenti esempi storici si riferiscono alla prima
-implementazione. Per i test attuali usare la versione 2 e seguire
-`docs/allegati.md`.
+implementazione; gli esempi con versione 2 documentano lo Step 4C1.
+
+**Versione corrente: 3 (19 dicembre 2026).** La sanificazione conserva
+l'allineamento delle colonne Markdown. Rigenerare il bundle completo
+(HTML, TOC e riferimenti agli allegati) con il server fermo:
+`cargo run --release --locked -- --rebuild-render-cache`.
+Non occorre alcuna migrazione; i dati editoriali e le revisioni restano invariati.
 
 ## Step 1 — Schema della cache
 

@@ -41,6 +41,19 @@ Questa rappresentazione permette di distinguere un titolo da un testo normale o 
 
 In `render_markdown()` vengono abilitate le estensioni per tabelle, testo barrato e task list. `into_offset_iter()` associa a ogni evento un intervallo di byte del Markdown originale. `collect()` conserva gli eventi in un vettore, così da poterli percorrere più volte. Gli intervalli permettono di recuperare il testo originale con `&markdown[range.clone()]`.
 
+### Allineamento delle tabelle
+
+Le sintassi `:---`, `:---:` e `---:` controllano rispettivamente
+l'allineamento sinistro, centrale e destro delle intestazioni e delle celle.
+La colonna senza indicazione rimane allineata a sinistra come prima.
+
+Il renderer lato server usa tre valori di `text-align` inline.
+Ammonia permette esclusivamente questi tre valori completi su `th` e `td`;
+non abilita gli stili CSS arbitrari. L'anteprima Marked usa gli attributi
+HTML `align`, gestiti esplicitamente da `wiki.css` in entrambi i temi.
+La correzione è inclusa nella versione 3 del renderer; per le pagine
+già pregenerate rigenerare la cache (vedi [rendering_pregenerato.md](rendering_pregenerato.md)).
+
 ## 4. Riconoscimento dell'indice: `index_level()`
 
 I soli tag speciali rimasti sono `[IND]`, `[IND-2]` e `[IND-3]`.

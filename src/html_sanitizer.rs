@@ -10,7 +10,11 @@ pub(crate) fn page_html_cleaner() -> Builder<'static> {
         .add_tags(["details", "summary"])
         .add_generic_attributes(["class", "id", "align", "width", "height"])
         .add_tag_attributes("a", ["target"])
-        .add_tag_attributes("img", ["loading", "decoding"]);
+        .add_tag_attributes("img", ["loading", "decoding"])
+        // pulldown-cmark expresses Markdown table alignment as inline styles.
+        // Permit ONLY these complete values on table cells, not arbitrary CSS.
+        .add_tag_attribute_values("th", "style", &["text-align: left", "text-align: center", "text-align: right"])
+        .add_tag_attribute_values("td", "style", &["text-align: left", "text-align: center", "text-align: right"]);
 
     cleaner
 }
@@ -84,6 +88,23 @@ mod tests {
         assert!(output.contains("width=\"400\""));
         assert!(!output.contains("style="));
         assert!(!output.contains("onclick="));
+    }
+
+    #[test]
+    fn only_exact_table_alignment_styles_are_allowed() {
+        let input = r#"<table><thead><tr><th style="text-align: center">H</th><th style="text-align: right; position: fixed">H2</th></tr></thead><tbody><tr><td style="text-align: left" onclick="alert(1)">A</td><td style="background: url(https://example.com/image.png)">B</td></tr><tr><td style="text-align: right">C</td><td style="text-align: center; display: none">D</td></tr></tbody></table><p style="text-align: center">P</p>"#;
+        let output = sanitize_page_html(input).unwrap();
+        assert!(output.contains(r#"<th style="text-align: center">H</th>"#));
+        assert!(output.contains(r#"<td style="text-align: left">A</td>"#));
+        assert!(output.contains(r#"<td style="text-align: right">C</td>"#));
+        assert_eq!(output.matches("style=").count(), 3);
+        assert!(output.contains("<th>H2</th>"));
+        assert!(output.contains("<td>B</td>"));
+        assert!(output.contains("<td>D</td>"));
+        assert!(output.contains("<p>P</p>"));
+        assert!(!output.contains("onclick"));
+        assert!(!output.contains("position:"));
+        assert!(!output.contains("background:"));
     }
 
     #[test]
