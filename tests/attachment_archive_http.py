@@ -39,7 +39,7 @@ def case(db, storage):
     assert [row["id"] for row in api(request(CONSUMER_LIST+"?format=json",session=RAW_USER))["attachments"]] == [local_id]
     expect(request(ARCHIVE),303)
     expect(request(ARCHIVE,session=RAW_USER),403)
-    assert "Nessun allegato scollegato presente" in text(expect(request(ARCHIVE,session=RAW_STAFF),200))
+    assert "Nessuna immagine scollegata attiva o ancora utilizzata" in text(expect(request(ARCHIVE,session=RAW_STAFF),200))
     print("PASS: public and editor inventory, owner anchor, missing references, own-only JSON and archive permissions")
 
     former = "Old/PrivateOrigin"

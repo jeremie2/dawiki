@@ -85,3 +85,15 @@ editoriale. Se un'operazione è respinta basta riaprire la conferma dalla pagina
 Nessuna rinomina, cancellazione definitiva, riassegnazione degli allegati,
 ricerca/categorie, svuotamento automatico o operazione su più pagine.
 La futura ricerca ordinaria dovrà escludere `trashed_at IS NOT NULL`.
+
+
+## Eliminazione definitiva (step 3B)
+
+La voce **Elimina definitivamente pagina** nel menu Azioni consente allo
+staff/admin di cancellare una pagina normale oppure cestinata. La pagina
+iniziale è esclusa. Prima della conferma vengono mostrati gli effetti su
+redirect, sottopagine e allegati. Le sottopagine non sono eliminate e i
+redirect verso la pagina sono rimossi. Gli allegati condivisi restano
+pubblicati agli stessi indirizzi; gli altri file di proprietà sono cestinati
+nell'archivio senza rimozione fisica. Vedere [Archivio allegati](archivio_allegati.md)
+per vincoli, permessi, funzionamento della transazione e collaudo.

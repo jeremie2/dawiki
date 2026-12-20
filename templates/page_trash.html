@@ -4,6 +4,7 @@
 
 {% block content %}
 <article class="wiki-content revision-list-page">
+    {% if deleted %}<p role="status" class="attachment-message attachment-success">Pagina eliminata definitivamente. Gli allegati scollegati sono disponibili nell’<a href="/~archivio-allegati">archivio allegati</a>.</p>{% endif %}
     <p>Di seguito sono elencate le pagine cestinate, in attesa di eliminazione definitiva o ripristino.</p>
     {% if trashed_pages | length > 0 %}
         <div class="recent-changes-table">

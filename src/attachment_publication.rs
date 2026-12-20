@@ -260,7 +260,12 @@ async fn preview_on(
     current: &Attachment,
     session_scope: &str,
 ) -> Result<ReplacementPreview, PublishError> {
-    let key = current.active_storage_key.as_ref().ok_or(PublishError::Conflict)?;
+    // A detached identity can also be reactivated after all older files
+    // have been purged. The exact inactive state is then part of the token.
+    let key = current.active_storage_key.as_ref();
+    if key.is_none() && current.owner_page_id.is_some() {
+        return Err(PublishError::Conflict);
+    }
     if !attachments::reference_index_complete(connection, RENDER_VERSION).await? {
         return Err(PublishError::ReferenceIndexIncomplete);
     }
@@ -273,7 +278,18 @@ async fn preview_on(
         "dawiki-replacement-v1", current.owner_page_id, current.id,
         &current.file_name, &used_by, key, session_scope,
     )).expect("serializable replacement snapshot");
-    let token = format!("{:x}", Sha256::digest(bytes));
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    if current.owner_page_id.is_none() {
+        // An inactive archive identity may acquire a new file and then
+        // return to the inactive state. Bind the available previous versions
+        // too, so such a transition invalidates an old reactivation form.
+        let archive_versions: Vec<(i64, String, i64)> = sqlx::query_as(
+            "SELECT id,storage_key,purge_pending FROM attachment_trash WHERE attachment_id=? ORDER BY id",
+        ).bind(current.id).fetch_all(&mut *connection).await?;
+        digest.update(serde_json::to_vec(&archive_versions).expect("serializable archive snapshot"));
+    }
+    let token = format!("{:x}", digest.finalize());
     Ok(ReplacementPreview { token, used_by })
 }
 
@@ -292,6 +308,52 @@ pub async fn replacement_preview(
     let preview = preview_on(&mut tx, &current, session_scope).await?;
     tx.commit().await?;
     Ok(preview)
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Page(i64),
+    Detached(i64),
+}
+
+/// Archive access is never derived from a page route or filename alone.
+async fn resolve_target(
+    connection: &mut SqliteConnection, target: Target, actor_id: i64, file_name: &str,
+) -> Result<Option<Attachment>, PublishError> {
+    match target {
+        Target::Page(page_id) => {
+            check_permission(connection, page_id, actor_id).await?;
+            find_owned(connection, page_id, file_name).await
+        }
+        Target::Detached(id) => {
+            if !crate::attachment_trash::staff_allowed(connection, actor_id).await? {
+                return Err(PublishError::Forbidden);
+            }
+            let file = sqlx::query_as::<_, Attachment>(
+                "SELECT * FROM attachments WHERE id=? AND owner_page_id IS NULL",
+            ).bind(id).fetch_optional(connection).await?.ok_or(PublishError::Conflict)?;
+            if file.file_name != file_name { return Err(PublishError::InvalidName); }
+            Ok(Some(file))
+        }
+    }
+}
+
+pub async fn archive_replacement_preview(
+    database: &SqlitePool, actor_id: i64, id: i64, session_scope: &str,
+) -> Result<(Attachment, ReplacementPreview), PublishError> {
+    let mut tx = database.begin().await?;
+    if !crate::attachment_trash::staff_allowed(&mut tx, actor_id).await? {
+        return Err(PublishError::Forbidden);
+    }
+    let file = sqlx::query_as::<_, Attachment>(
+        "SELECT * FROM attachments WHERE id=? AND owner_page_id IS NULL",
+    ).bind(id).fetch_optional(&mut *tx).await?.ok_or(PublishError::Conflict)?;
+    if media_storage::media_type(&file.file_name).is_none() {
+        return Err(PublishError::InvalidName);
+    }
+    let preview = preview_on(&mut tx, &file, session_scope).await?;
+    tx.commit().await?;
+    Ok((file, preview))
 }
 
 async fn check_expected(
@@ -336,21 +398,23 @@ pub(crate) async fn record_discarded(
 
 async fn write_metadata(
     tx: &mut Transaction<'_, Sqlite>,
-    page_id: i64,
+    target: Target,
     actor_id: i64,
     file_name: &str,
     expected: &ExpectedAttachment,
     prepared: &PreparedFile,
 ) -> Result<PublishedAttachment, PublishError> {
     // Serialization is provided by BEGIN IMMEDIATE in publish().
-    check_permission(&mut **tx, page_id, actor_id).await?;
-    let current = find_owned(&mut **tx, page_id, file_name).await?;
+    let current = resolve_target(&mut **tx, target, actor_id, file_name).await?;
     check_expected(&mut **tx, current.as_ref(), expected).await?;
     let id = match &current {
         Some(attachment) => attachment.id,
-        None => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO attachments(owner_page_id, file_name) VALUES (?, ?) RETURNING id",
-        ).bind(page_id).bind(file_name).fetch_one(&mut **tx).await?,
+        None => match target {
+            Target::Page(page_id) => sqlx::query_scalar::<_, i64>(
+                "INSERT INTO attachments(owner_page_id, file_name) VALUES (?, ?) RETURNING id",
+            ).bind(page_id).bind(file_name).fetch_one(&mut **tx).await?,
+            Target::Detached(_) => return Err(PublishError::Conflict),
+        },
     };
 
     // Updating the active key first frees the old key for insertion in trash.
@@ -372,7 +436,9 @@ async fn write_metadata(
 
     let action = if replaced { "Sostituito" } else { "Aggiunto" };
     let comment = format!("{action} allegato: {file_name}");
-    revision_store::record_attachment_change(tx, page_id, actor_id, &comment).await?;
+    if let Target::Page(page_id) = target {
+        revision_store::record_attachment_change(tx, page_id, actor_id, &comment).await?;
+    }
 
     Ok(PublishedAttachment { id, file_name: file_name.into(), replaced, storage_key: prepared.key.clone() })
 }
@@ -392,10 +458,10 @@ async fn discard_new(storage: &MediaStorage, key: &str) {
 /// File-system and SQLite transactions are separate. If the task is cancelled,
 /// the process crashes, or commit/rollback is uncertain, an orphan may remain;
 /// it is intentionally not removed automatically until a safe offline audit.
-pub async fn publish(
+async fn publish_target(
     database: &SqlitePool,
     storage: &MediaStorage,
-    page_id: i64,
+    target: Target,
     actor_id: i64,
     file_name: &str,
     expected: ExpectedAttachment,
@@ -411,8 +477,7 @@ pub async fn publish(
     // Reject unauthorized and already-stale requests before expensive work.
     {
         let mut tx = database.begin().await?;
-        check_permission(&mut tx, page_id, actor_id).await?;
-        let current = find_owned(&mut tx, page_id, file_name).await?;
+        let current = resolve_target(&mut tx, target, actor_id, file_name).await?;
         check_expected(&mut tx, current.as_ref(), &expected).await?;
         tx.commit().await?;
     }
@@ -437,7 +502,7 @@ pub async fn publish(
         }
     };
 
-    match write_metadata(&mut tx, page_id, actor_id, file_name, &expected, &prepared).await {
+    match write_metadata(&mut tx, target, actor_id, file_name, &expected, &prepared).await {
         Ok(result) => {
             // On COMMIT error the outcome may be unknown. Never unlink the blob.
             tx.commit().await.map_err(PublishError::CommitUncertain)?;
@@ -452,6 +517,22 @@ pub async fn publish(
             Err(error)
         }
     }
+}
+
+pub async fn publish(
+    database: &SqlitePool, storage: &MediaStorage, page_id: i64, actor_id: i64,
+    file_name: &str, expected: ExpectedAttachment, data: Vec<u8>,
+) -> Result<PublishedAttachment, PublishError> {
+    publish_target(database, storage, Target::Page(page_id), actor_id, file_name, expected, data).await
+}
+
+pub async fn archive_publish(
+    database: &SqlitePool, storage: &MediaStorage, id: i64, actor_id: i64,
+    file_name: &str, token: String, session_scope: String, data: Vec<u8>,
+) -> Result<PublishedAttachment, PublishError> {
+    // No implicit creation nor unconfirmed upload in the archive.
+    publish_target(database, storage, Target::Detached(id), actor_id, file_name,
+        ExpectedAttachment::Confirmed { token, session_scope }, data).await
 }
 
 #[cfg(test)]
@@ -672,7 +753,7 @@ mod tests {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
         sqlx::query("DELETE FROM attachment_references WHERE page_id=3").execute(&mut *tx).await.unwrap();
         let prepared = PreparedFile { key: "f".repeat(64), media_type: "image/png", size: 100 };
-        assert!(matches!(write_metadata(&mut tx, 1, 1, "x.png",
+        assert!(matches!(write_metadata(&mut tx, Target::Page(1), 1, "x.png",
             &confirmed(&current.token, "session-a"), &prepared).await, Err(PublishError::Conflict)));
         tx.rollback().await.unwrap();
 
@@ -904,7 +985,7 @@ mod tests {
         let prepared = PreparedFile { key: storage.store(&data).unwrap(), size: data.len() as i64, media_type: "image/png" };
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert!(matches!(
-            write_metadata(&mut tx, 1, 1, "x.png", &ExpectedAttachment::Empty, &prepared).await,
+            write_metadata(&mut tx, Target::Page(1), 1, "x.png", &ExpectedAttachment::Empty, &prepared).await,
             Err(PublishError::Forbidden)
         ));
         tx.rollback().await.unwrap();

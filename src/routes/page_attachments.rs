@@ -1,7 +1,7 @@
 //! Page attachments: public list and authenticated, bounded upload and replacement.
 //! The editor shares these routes via the explicit JSON format.
 //! An overwrite requires a fresh confirmation of the active file and its usage.
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Multipart, Path, Query, State, multipart::MultipartError},
@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    auth::{attachment_confirmation_scope, attachment_form_token, current_user, CurrentUser},
+    auth::{attachment_confirmation_scope, attachment_form_token, archive_form_token, archive_scope, current_user, CurrentUser},
     pages::{can_edit_protected, can_edit_restricted, insert_navigation_context, page_view_context, render_template, AppResult},
 };
 
@@ -369,16 +369,25 @@ struct ArchivedTrashItem {
     id: i64,
     attachment_id: i64,
     file_name: String,
+    origin: String,
+    identity_visible: bool,
     preview_url: String,
     size_label: String,
     trashed_at: String,
     pending: bool,
 }
 
-/// Staff-only inventory of detached identities and their trash. Mutations
-/// are deliberately not exposed until the page-deletion workflow is ready.
+/// Unused inactive identities remain in the database, not the main list.
+/// Keep broken references actionable, and never assume the absence of usage
+/// when the index is incomplete.
+fn archive_identity_visible(active: bool, reference_index_complete: bool, has_usage: bool) -> bool {
+    active || !reference_index_complete || has_usage
+}
+
+/// Staff-only inventory of detached identities and their trash.
 pub async fn archive(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<AttachmentsQuery>,
     headers: HeaderMap,
 ) -> AppResult {
     let Some(user) = current_user(&state, &headers).await? else {
@@ -401,10 +410,16 @@ pub async fn archive(
     }
     tx.commit().await?;
 
-    let names = files.iter().map(|file| (file.id, file.file_name.clone())).collect::<HashMap<_, _>>();
-    let items = files.into_iter().map(|file| {
+    let metadata = files.iter().map(|file| (
+        file.id, (file.file_name.clone(), file.detached_from_path.clone().unwrap_or_default()),
+    )).collect::<HashMap<_, _>>();
+    let items = files.into_iter().filter_map(|file| {
         let active = file.active_storage_key.is_some() && media_storage::media_type(&file.file_name).is_some();
-        ArchivedItem {
+        let used_by = usage.remove(&file.id).unwrap_or_default();
+        if !archive_identity_visible(active, complete, !used_by.is_empty()) {
+            return None;
+        }
+        Some(ArchivedItem {
             id: file.id,
             url: if active { format!("/~media/{}/{}", file.id, file.file_name) } else { String::new() },
             file_name: file.file_name,
@@ -412,16 +427,19 @@ pub async fn archive(
             size_label: file.active_size_bytes.and_then(|size| u64::try_from(size).ok()).map(size_label),
             origin: file.detached_from_path.unwrap_or_default(),
             detached_at: file.detached_at.unwrap_or_default(),
-            used_by: usage.remove(&file.id).unwrap_or_default(),
-        }
+            used_by,
+        })
     }).collect::<Vec<_>>();
+    let visible_ids = items.iter().map(|file| file.id).collect::<HashSet<_>>();
     let trash_items = trash.into_iter().filter_map(|file| {
-        let name = names.get(&file.attachment_id)?;
+        let (name, origin) = metadata.get(&file.attachment_id)?;
         let pending = file.purge_pending == 1;
         Some(ArchivedTrashItem {
             id: file.id,
             attachment_id: file.attachment_id,
             file_name: name.clone(),
+            origin: origin.clone(),
+            identity_visible: visible_ids.contains(&file.attachment_id),
             preview_url: if pending { String::new() } else { format!("/~media-cestino/{}", file.id) },
             size_label: size_label(u64::try_from(file.size_bytes).ok()?),
             trashed_at: file.trashed_at,
@@ -433,6 +451,12 @@ pub async fn archive(
     context.insert("attachments", &items);
     context.insert("trash_items", &trash_items);
     context.insert("reference_index_complete", &complete);
+    context.insert("replaced", &(query.replaced == Some(1)));
+    context.insert("uploaded", &(query.uploaded == Some(1)));
+    context.insert("trashed", &(query.trashed == Some(1)));
+    context.insert("restored", &(query.restored == Some(1)));
+    context.insert("purged", &(query.purged == Some(1)));
+    context.insert("has_pending", &trash_items.iter().any(|file| file.pending));
     Ok(no_store(render_template(&state.tera, "attachment_archive.html", context)?))
 }
 
@@ -845,10 +869,184 @@ pub async fn manage_apply(
     }
 }
 
+const ARCHIVE_URL: &str = "/~archivio-allegati";
+const ARCHIVE_MANAGEMENT: &str = "/~archivio-allegati/gestione";
+
+fn archive_problem(problem: FormProblem) -> Response {
+    no_store((problem.0, problem.1).into_response())
+}
+
+fn archive_forbidden() -> Response {
+    archive_problem((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori."))
+}
+
+fn archive_notice(notice: &str) -> Response {
+    no_store(Redirect::to(&format!("{ARCHIVE_URL}?{notice}")).into_response())
+}
+
+pub async fn archive_manage_show(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ManageQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store(Redirect::to("/~login").into_response()));
+    };
+    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let preview = match attachment_trash::archive_preview(&state.database, user.id, query.action, query.id, &scope).await {
+        Ok(preview) => preview,
+        Err(error) => return Ok(archive_problem(trash_problem(error))),
+    };
+    let (label, question) = match query.action {
+        TrashAction::Trash => ("Cestina", "Cestinare"),
+        TrashAction::Restore => ("Ripristina", "Ripristinare"),
+        TrashAction::Purge if preview.pending => ("Completa eliminazione", "Completare l'eliminazione di"),
+        TrashAction::Purge => ("Elimina definitivamente", "Eliminare definitivamente"),
+    };
+    let image_url = match query.action {
+        TrashAction::Trash => format!("/~media/{}/{}", query.id, preview.file_name),
+        TrashAction::Restore | TrashAction::Purge if !preview.pending => format!("/~media-cestino/{}", query.id),
+        _ => String::new(),
+    };
+    let used_by = preview.used_by.into_iter().map(|(id, path)| usage_page(0, id, path)).collect::<Vec<_>>();
+    let mut context = tera::Context::new();
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("title", &"Archivio allegati");
+    context.insert("breadcrumb", &Vec::<String>::new());
+    context.insert("attachments_url", &ARCHIVE_URL);
+    context.insert("management_url", &ARCHIVE_MANAGEMENT);
+    context.insert("attachment_csrf", &archive_form_token(&headers)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
+    context.insert("confirmation", &preview.token);
+    context.insert("target_id", &query.id);
+    context.insert("action", &query.action.as_str());
+    context.insert("is_restore", &(query.action == TrashAction::Restore));
+    context.insert("is_purge", &(query.action == TrashAction::Purge));
+    context.insert("pending", &preview.pending);
+    context.insert("action_label", &label);
+    context.insert("action_question", &question);
+    context.insert("active", &preview.active);
+    context.insert("file_name", &preview.file_name);
+    context.insert("image_url", &image_url);
+    context.insert("size_label", &size_label(u64::try_from(preview.size_bytes).unwrap_or(0)));
+    context.insert("used_by", &used_by);
+    context.insert("stale", &false);
+    Ok(no_store(render_template(&state.tera, "attachment_confirm.html", context)?))
+}
+
+pub async fn archive_manage_apply(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    headers: HeaderMap,
+    Form(form): Form<ManageForm>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Devi effettuare il login.")));
+    };
+    if !can_edit_protected(user.role) ||
+        archive_form_token(&headers).as_deref() != Some(form.csrf.as_str()) {
+        return Ok(archive_forbidden());
+    }
+    if form.confirmation.len() != 64 || !form.confirmation.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Ok(archive_problem((StatusCode::BAD_REQUEST, "Conferma non valida.")));
+    }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    match attachment_trash::archive_apply(&state.database, &storage, user.id, form.action, form.id, &scope, &form.confirmation).await {
+        Ok(()) => Ok(archive_notice(match form.action {
+            TrashAction::Trash => "trashed=1",
+            TrashAction::Restore => "restored=1",
+            TrashAction::Purge => "purged=1",
+        })),
+        Err(error) => Ok(archive_problem(trash_problem(error))),
+    }
+}
+
+pub async fn archive_replace_show(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store(Redirect::to("/~login").into_response()));
+    };
+    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let (file, preview) = match attachment_publication::archive_replacement_preview(&state.database, user.id, id, &scope).await {
+        Ok(preview) => preview,
+        Err(error) => return Ok(archive_problem(publication_problem(error))),
+    };
+    let used_by = preview.used_by.into_iter().map(|(id, path)| usage_page(0, id, path)).collect::<Vec<_>>();
+    let mut context = tera::Context::new();
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("id", &id);
+    context.insert("file_name", &file.file_name);
+    context.insert("origin", &file.detached_from_path);
+    context.insert("active", &file.active_storage_key.is_some());
+    context.insert("image_url", &format!("/~media/{id}/{}", file.file_name));
+    context.insert("used_by", &used_by);
+    context.insert("csrf", &archive_form_token(&headers)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
+    context.insert("confirmation", &preview.token);
+    context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
+    Ok(no_store(render_template(&state.tera, "attachment_archive_replace.html", context)?))
+}
+
+pub async fn archive_replace_apply(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Devi effettuare il login.")));
+    };
+    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    let expected_token = archive_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let Ok(_slot) = UPLOAD_SLOTS.try_acquire() else {
+        return Ok(archive_problem((StatusCode::SERVICE_UNAVAILABLE, "Ci sono altri caricamenti in corso. Riprova tra poco.")));
+    };
+    let result = tokio::time::timeout(FORM_TIMEOUT, read_form(multipart, &expected_token, storage.max_upload_bytes() as usize)).await;
+    let (name, data, confirmation) = match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(problem)) => return Ok(archive_problem(problem)),
+        Err(_) => return Ok(archive_problem((StatusCode::REQUEST_TIMEOUT, "Tempo disponibile per il caricamento scaduto."))),
+    };
+    let Some(token) = confirmation else {
+        return Ok(archive_problem((StatusCode::BAD_REQUEST, "Conferma non valida.")));
+    };
+    let Some(still_authenticated) = current_user(&state, &headers).await? else {
+        return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Sessione scaduta.")));
+    };
+    if still_authenticated.id != user.id || !can_edit_protected(still_authenticated.role) {
+        return Ok(archive_forbidden());
+    }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    match attachment_publication::archive_publish(&state.database, &storage, id, user.id, &name, token, scope, data).await {
+        Ok(file) => Ok(archive_notice(&format!("{}=1#allegato-{}", if file.replaced { "replaced" } else { "uploaded" }, file.id))),
+        Err(PublishError::InvalidName) => Ok(archive_problem((StatusCode::BAD_REQUEST, "Utilizza un'immagine con lo stesso nome del file selezionato nell'archivio."))),
+        Err(error) => Ok(archive_problem(publication_problem(error))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::routes::auth::UserRole;
+
+    #[test]
+    fn archive_hides_only_verified_unused_inactive_identities() {
+        for active in [false, true] {
+            for complete in [false, true] {
+                for used in [false, true] {
+                    let hidden = !active && complete && !used;
+                    assert_eq!(archive_identity_visible(active, complete, used), !hidden);
+                }
+            }
+        }
+    }
 
     #[test]
     fn protected_page_upload_policy_and_url_encoding() {

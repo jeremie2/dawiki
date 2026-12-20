@@ -648,8 +648,12 @@ pub async fn create_page(
         return Err(AppError::Conflict(format!("Il percorso /{path} è occupato da un redirect.")));
     }
     let result = sqlx::query(
-        "INSERT INTO pages (path, title, markdown, html, toc_html, render_version)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO pages (id, path, title, markdown, html, toc_html, render_version)
+         VALUES (
+            MAX(COALESCE((SELECT MAX(id) FROM pages),0),
+                COALESCE((SELECT MAX(id) FROM retired_page_ids),0),0) + 1,
+            ?, ?, ?, ?, ?, ?
+         )",
     )
     .bind(&path)
     .bind(&title)
@@ -760,6 +764,7 @@ pub(super) fn page_view_context(
     context.insert("lifecycle_url", &format!("/~stato-pagina/{path}"));
     if path != HOME_PAGE_PATH {
         context.insert("rename_url", &format!("/~rinomina/{path}"));
+        context.insert("delete_url", &format!("/~elimina/{path}"));
     }
 
     context

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Form, Path, State},
+    extract::{Form, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
@@ -44,10 +44,14 @@ struct TrashedPage {
     trash_reason: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct TrashQuery { deleted: Option<u8> }
+
 /// Public list, newest first. No mutation or bulk actions.
 pub async fn list(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<TrashQuery>,
 ) -> AppResult {
     let pages = sqlx::query_as::<_, TrashedPage>(
         "SELECT p.path, p.trashed_at, u.nickname AS author, p.trash_reason
@@ -59,6 +63,9 @@ pub async fn list(
     let mut context = Context::new();
     insert_navigation_context(&mut context, user.as_ref());
     context.insert("trashed_pages", &pages);
+    let staff = user.as_ref().is_some_and(|u| can_edit_protected(u.role));
+
+    context.insert("deleted", &(staff && query.deleted == Some(1)));
     context.insert("show_page_trash", &true);
     render_template(&state.tera, "page_trash.html", context)
 }

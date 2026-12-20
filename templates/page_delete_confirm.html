@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Eliminazione definitiva - DaWiki{% endblock title %}
+{% block page_title %}Elimina: {{ title }}{% endblock page_title %}
+{% block content %}
+<section class="revision-notice restore-panel page-management-panel">
+    <p><strong>Questa operazione è irreversibile.</strong> La pagina <strong>{{ path }}</strong>, la sua cronologia e i suoi metadati verranno eliminati definitivamente.</p>
+    {% if children | length > 0 %}
+        <p><strong>Le seguenti sottopagine rimarranno intatte:</strong></p>
+        <ul>{% for child in children %}<li><a href="/{{ child }}">{{ child }}</a></li>{% endfor %}</ul>
+    {% endif %}
+    {% if aliases | length > 0 %}
+        <p><strong>Verranno eliminati anche questi redirect verso la pagina:</strong></p>
+        <ul>{% for alias in aliases %}<li>{{ alias }}</li>{% endfor %}</ul>
+    {% endif %}
+    <h2>Allegati</h2>
+    {% if impacts | length == 0 %}
+        <p>Nessun allegato di proprietà della pagina.</p>
+    {% else %}
+        <p>Le immagini utilizzate da altre pagine resteranno disponibili allo stesso URL. Le altre immagini attive passeranno nel cestino dell'archivio. I file già cestinati verranno conservati, salvo le eliminazioni definitive già in sospeso.</p>
+        <ul>
+        {% for file in impacts %}
+            <li>
+                <strong>{{ file.file_name }}</strong> (ID {{ file.id }}) —
+                {% if file.active %}{% if file.used_by | length > 0 %}rimane attiva nell'archivio{% else %}verrà cestinata{% endif %}{% else %}identità inattiva conservata nell'archivio{% endif %}.
+                {% if file.trash_count > 0 %}Copie già nel cestino: {{ file.trash_count }}.{% endif %}
+                {% if file.used_by | length > 0 %}
+                    <ul>{% for page in file.used_by %}<li><a href="/{{ page }}">{{ page }}</a></li>{% endfor %}</ul>
+                {% endif %}
+            </li>
+        {% endfor %}
+        </ul>
+    {% endif %}
+    <form method="post" action="{{ delete_url }}">
+        <input type="hidden" name="page_id" value="{{ page_id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="confirmation" value="{{ confirmation }}">
+        <label><input type="checkbox" name="confirmed" value="1" required> Confermo l'eliminazione definitiva della pagina e dei redirect elencati.</label>
+        <div class="restore-actions">
+            <a href="{{ page_url }}">Annulla</a>
+            <button type="submit" class="diff-submit attachment-danger">Elimina definitivamente</button>
+        </div>
+    </form>
+</section>
+{% endblock content %}

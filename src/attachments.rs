@@ -3,7 +3,7 @@
 
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct Attachment {
     pub id: i64,
     pub owner_page_id: Option<i64>,
@@ -18,7 +18,7 @@ pub struct Attachment {
     pub active_uploaded_by: Option<i64>,
 }
 
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct TrashedAttachment {
     pub id: i64,
     pub attachment_id: i64,

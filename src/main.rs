@@ -117,10 +117,22 @@ async fn main() {
         .route("/~redirect", get(routes::redirects::list).post(routes::redirects::create))
         .route("/~redirect/elimina", post(routes::redirects::remove))
         .route("/~cestino", get(routes::page_lifecycle::list))
+        .route("/~elimina/{*path}", get(routes::page_delete::show).post(routes::page_delete::apply)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~stato-pagina/{*path}", get(routes::page_lifecycle::show).post(routes::page_lifecycle::apply))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
         .route("/~archivio-allegati", get(routes::page_attachments::archive))
+        .route("/~archivio-allegati/gestione",
+            get(routes::page_attachments::archive_manage_show)
+                .post(routes::page_attachments::archive_manage_apply)
+                .route_layer(axum::extract::DefaultBodyLimit::max(4096))
+                .route_layer(axum::Extension(media_storage.clone())))
+        .route("/~archivio-allegati/sostituisci/{id}",
+            get(routes::page_attachments::archive_replace_show)
+                .post(routes::page_attachments::archive_replace_apply)
+                .route_layer(axum::extract::DefaultBodyLimit::max(attachment_body_limit))
+                .route_layer(axum::Extension(media_storage.clone())))
         .route("/~allegati/{*path}",
             get(routes::page_attachments::show)
                 .post(routes::page_attachments::upload)
