@@ -35,7 +35,7 @@ fn expiration_modifier() -> String {
 }
 
 // The INSERT and replacement of an expired lease are one SQLite statement.
-// A stale editor cannot acquire a fresh lease after a content revision.
+// A stale editor cannot acquire a fresh lease after a content or lifecycle revision.
 // Attachment-only revisions do not make an otherwise valid lease stale.
 const ACQUIRE_SQL: &str = "
     INSERT INTO page_edit_locks
@@ -44,13 +44,13 @@ const ACQUIRE_SQL: &str = "
     FROM pages p
     JOIN users u ON u.id = ?
     WHERE p.id = ?
-      AND (p.is_protected = 0 OR u.role IN ('staff', 'admin'))
+      AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin'))
       AND EXISTS (
           SELECT 1 FROM page_revisions WHERE page_id = p.id AND revision_number = ?
       )
       AND NOT EXISTS (
           SELECT 1 FROM page_revisions
-          WHERE page_id = p.id AND revision_number > ? AND revision_kind = 'content'
+          WHERE page_id = p.id AND revision_number > ? AND revision_kind <> 'attachment'
       )
     ON CONFLICT(page_id) DO UPDATE SET
         user_id = excluded.user_id,
@@ -103,12 +103,12 @@ const RENEW_SQL: &str = "
           SELECT 1 FROM page_revisions
           WHERE page_id = page_edit_locks.page_id
             AND revision_number > page_edit_locks.base_revision
-            AND revision_kind = 'content'
+            AND revision_kind <> 'attachment'
       )
       AND EXISTS (
           SELECT 1 FROM pages p JOIN users u ON u.id = page_edit_locks.user_id
           WHERE p.id = page_edit_locks.page_id
-            AND (p.is_protected = 0 OR u.role IN ('staff', 'admin'))
+            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin'))
       )
     RETURNING expires_at
 ";
@@ -186,12 +186,12 @@ const CONSUME_SQL: &str = "
           SELECT 1 FROM page_revisions
           WHERE page_id = page_edit_locks.page_id
             AND revision_number > page_edit_locks.base_revision
-            AND revision_kind = 'content'
+            AND revision_kind <> 'attachment'
       )
       AND EXISTS (
           SELECT 1 FROM pages p JOIN users u ON u.id = page_edit_locks.user_id
           WHERE p.id = page_edit_locks.page_id AND p.path = ?
-            AND (p.is_protected = 0 OR u.role IN ('staff', 'admin'))
+            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin'))
       )
     RETURNING page_id
 ";

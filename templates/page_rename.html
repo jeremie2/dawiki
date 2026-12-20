@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Rinomina pagina - DaWiki{% endblock title %}
+{% block page_title %}Rinomina: {{ title }}{% endblock page_title %}
+{% block breadcrumb %}
+    {% for item in breadcrumb %}<a href="{{ item.href }}">{{ item.label }}</a>{% if not loop.last %}/{% endif %}{% endfor %}
+{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel page-management-panel">
+    <p>Percorso attuale: <strong>{{ path }}</strong></p>
+    <p>La pagina conserverà la cronologia e gli allegati. I titoli automatici seguiranno il nuovo percorso; i titoli personalizzati non cambieranno.</p>
+    <p>I collegamenti non saranno riscritti. Spostando la pagina, eventuali collegamenti relativi potrebbero cambiare destinazione.</p>
+    {% if children | length > 0 %}
+        <p><strong>Le seguenti sottopagine non verranno spostate:</strong></p>
+        <ul>
+            {% for child in children %}<li><a href="/{{ child }}">{{ child }}</a></li>{% endfor %}
+        </ul>
+    {% endif %}
+    <form method="post" action="{{ rename_url }}">
+        <input type="hidden" name="page_id" value="{{ page_id }}">
+        <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="rename-path">Nuovo percorso</label>
+        <input id="rename-path" name="new_path" value="{{ path }}" required maxlength="255">
+        <label><input type="checkbox" name="create_redirect" value="1" checked> Crea un redirect dal vecchio indirizzo</label>
+        <div class="restore-actions">
+            <a href="{{ page_url }}">Annulla</a>
+            <button type="submit" class="diff-submit">Conferma rinomina</button>
+        </div>
+    </form>
+</section>
+{% endblock content %}

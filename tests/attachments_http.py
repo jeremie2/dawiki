@@ -605,7 +605,7 @@ def case(db, storage):
     print("PASS: admin purge of an inactive identity, same-name reactivation with unchanged URL and database integrity")
 
 
-def main():
+def main(run_case=case):
     binary = PROJECT / "target/debug/dawiki"
     if not binary.is_file():
         raise SystemExit("Compila prima con cargo build --locked")
@@ -641,7 +641,7 @@ def main():
                     raise AssertionError("Il server di collaudo non risponde")
                 with closing(sqlite3.connect(db_path)) as db:
                     fixtures(db)
-                    case(db, storage)
+                    run_case(db, storage)
             except Exception:
                 log.flush()
                 print(log_path.read_text(encoding="utf-8", errors="replace"))

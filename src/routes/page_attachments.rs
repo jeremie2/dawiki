@@ -1,7 +1,7 @@
 //! Page attachments: public list and authenticated, bounded upload and replacement.
 //! The editor shares these routes via the explicit JSON format.
 //! An overwrite requires a fresh confirmation of the active file and its usage.
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Multipart, Path, Query, State, multipart::MultipartError},
@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::{
-    auth::{attachment_confirmation_scope, attachment_form_token, current_user, CurrentUser},
-    pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult},
+    auth::{attachment_confirmation_scope, attachment_form_token, archive_form_token, archive_scope, current_user, CurrentUser},
+    pages::{can_edit_protected, can_edit_restricted, insert_navigation_context, page_view_context, render_template, AppResult},
 };
 
 // Bound the number of bodies buffered by this route, separately from the
@@ -38,6 +38,9 @@ struct OwnerPage {
     id: i64,
     title: String,
     is_protected: i64,
+    write_restricted: i64,
+    trashed_at: Option<String>,
+    trash_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -48,6 +51,63 @@ struct AttachmentItem {
     size_label: String,
     uploaded_at: String,
     used_by: Vec<UsagePage>,
+}
+
+#[derive(Serialize)]
+struct ReferencedItem {
+    id: i64,
+    file_name: String,
+    url: String,
+    active: bool,
+    owner_path: Option<String>,
+    management_url: Option<String>,
+    detached_from_path: Option<String>,
+}
+
+/// Categorize the current page's verified references. Public views reveal
+/// neither foreign trash metadata nor physical keys. Unknown targets are
+/// reported as missing, not silently attributed to an ID with a different name.
+fn referenced_items(
+    rows: Vec<attachments::ReferencedAttachment>,
+    page_id: i64,
+    can_manage_archive: bool,
+) -> (Vec<ReferencedItem>, Vec<ReferencedItem>, Vec<ReferencedItem>) {
+    let (mut foreign, mut detached, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for row in rows {
+        let active = row.active && media_storage::media_type(&row.file_name).is_some();
+        let resolved = row.matched_id.is_some();
+        if resolved && row.owner_page_id == Some(page_id) && active {
+            continue; // already listed among the owner's active attachments
+        }
+        let management_url = if let Some(path) = row.owner_path.as_deref() {
+            if active {
+                Some(format!("{}#allegato-{}", service_url(path), row.attachment_id))
+            } else {
+                Some(service_url(path))
+            }
+        } else if resolved && row.owner_page_id.is_none() && can_manage_archive {
+            Some(format!("/~archivio-allegati#allegato-{}", row.attachment_id))
+        } else {
+            None
+        };
+        let item = ReferencedItem {
+            id: row.attachment_id,
+            url: if active { format!("/~media/{}/{}", row.attachment_id, row.file_name) } else { String::new() },
+            file_name: row.file_name,
+            active,
+            owner_path: row.owner_path,
+            management_url,
+            detached_from_path: if can_manage_archive { row.detached_from_path } else { None },
+        };
+        if !resolved || row.owner_page_id == Some(page_id) {
+            missing.push(item);
+        } else if row.owner_page_id.is_some() {
+            foreign.push(item);
+        } else {
+            detached.push(item);
+        }
+    }
+    (foreign, detached, missing)
 }
 
 #[derive(Serialize)]
@@ -112,7 +172,7 @@ fn size_label(bytes: u64) -> String {
 }
 
 fn may_upload(page: &OwnerPage, user: Option<&CurrentUser>) -> bool {
-    user.is_some_and(|user| page.is_protected == 0 || can_edit_protected(user.role))
+    user.is_some_and(|user| can_edit_restricted(user.role, page.write_restricted))
 }
 
 // Keep non-ASCII page paths correctly encoded for the Location HTTP header.
@@ -131,7 +191,7 @@ fn management_url(path: &str) -> String {
 }
 
 async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
-    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected FROM pages WHERE path=?")
+    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected,write_restricted,trashed_at,trash_reason FROM pages WHERE path=?")
         .bind(path).fetch_optional(&state.database).await?
         .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
 }
@@ -179,6 +239,17 @@ async fn render_list(
     {
         usage.entry(attachment_id).or_default().push(usage_page(page.id, page_id, using_path));
     }
+    // Keep the editor's owned-only JSON contract unchanged. The reverse
+    // inventory belongs to the HTML attachments page.
+    let can_manage_archive = if !json_format && user.as_ref().is_some_and(|u| can_edit_protected(u.role)) {
+        attachment_trash::staff_allowed(&mut *tx, user.as_ref().expect("staff user").id).await?
+    } else { false };
+    let (foreign_items, detached_items, missing_items) = if json_format {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
+        referenced_items(attachments::referenced_attachments(&mut *tx, page.id, RENDER_VERSION).await?,
+            page.id, can_manage_archive)
+    };
     // Only users who may edit the owner see trash metadata/preview IDs.
     // The editor's JSON continues to contain active attachments only.
     let trash_items = if can_upload && !json_format {
@@ -243,10 +314,15 @@ async fn render_list(
     context.insert("show_attachments", &true);
     context.insert("page_actions_visible", &true);
     context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("page_trashed_at", &page.trashed_at);
+    context.insert("page_trash_reason", &page.trash_reason);
     context.insert("can_edit_page", &can_upload);
     context.insert("can_upload", &can_upload);
     context.insert("attachments_url", &service_url(path));
     context.insert("attachments", &items);
+    context.insert("foreign_attachments", &foreign_items);
+    context.insert("detached_attachments", &detached_items);
+    context.insert("missing_attachments", &missing_items);
     context.insert("reference_index_complete", &reference_index_complete);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
     context.insert("uploaded", &notice);
@@ -274,6 +350,114 @@ async fn render_list(
         *response.status_mut() = status;
     }
     Ok(no_store(response))
+}
+
+#[derive(Serialize)]
+struct ArchivedItem {
+    id: i64,
+    file_name: String,
+    url: String,
+    active: bool,
+    size_label: Option<String>,
+    origin: String,
+    detached_at: String,
+    used_by: Vec<UsagePage>,
+}
+
+#[derive(Serialize)]
+struct ArchivedTrashItem {
+    id: i64,
+    attachment_id: i64,
+    file_name: String,
+    origin: String,
+    identity_visible: bool,
+    preview_url: String,
+    size_label: String,
+    trashed_at: String,
+    pending: bool,
+}
+
+/// Unused inactive identities remain in the database, not the main list.
+/// Keep broken references actionable, and never assume the absence of usage
+/// when the index is incomplete.
+fn archive_identity_visible(active: bool, reference_index_complete: bool, has_usage: bool) -> bool {
+    active || !reference_index_complete || has_usage
+}
+
+/// Staff-only inventory of detached identities and their trash.
+pub async fn archive(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AttachmentsQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store(Redirect::to("/~login").into_response()));
+    };
+    if !can_edit_protected(user.role) {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
+    }
+    let mut tx = state.database.begin().await?;
+    if !attachment_trash::staff_allowed(&mut *tx, user.id).await? {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
+    }
+    let complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
+    let files = attachments::list_detached(&mut *tx).await?;
+    let trash = attachments::list_detached_trash(&mut *tx).await?;
+    let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
+    for (attachment_id, page_id, using_path) in attachments::verified_detached_usage(&mut *tx, RENDER_VERSION).await? {
+        // There is no owning page, so no reference can be "this page".
+        usage.entry(attachment_id).or_default().push(usage_page(0, page_id, using_path));
+    }
+    tx.commit().await?;
+
+    let metadata = files.iter().map(|file| (
+        file.id, (file.file_name.clone(), file.detached_from_path.clone().unwrap_or_default()),
+    )).collect::<HashMap<_, _>>();
+    let items = files.into_iter().filter_map(|file| {
+        let active = file.active_storage_key.is_some() && media_storage::media_type(&file.file_name).is_some();
+        let used_by = usage.remove(&file.id).unwrap_or_default();
+        if !archive_identity_visible(active, complete, !used_by.is_empty()) {
+            return None;
+        }
+        Some(ArchivedItem {
+            id: file.id,
+            url: if active { format!("/~media/{}/{}", file.id, file.file_name) } else { String::new() },
+            file_name: file.file_name,
+            active,
+            size_label: file.active_size_bytes.and_then(|size| u64::try_from(size).ok()).map(size_label),
+            origin: file.detached_from_path.unwrap_or_default(),
+            detached_at: file.detached_at.unwrap_or_default(),
+            used_by,
+        })
+    }).collect::<Vec<_>>();
+    let visible_ids = items.iter().map(|file| file.id).collect::<HashSet<_>>();
+    let trash_items = trash.into_iter().filter_map(|file| {
+        let (name, origin) = metadata.get(&file.attachment_id)?;
+        let pending = file.purge_pending == 1;
+        Some(ArchivedTrashItem {
+            id: file.id,
+            attachment_id: file.attachment_id,
+            file_name: name.clone(),
+            origin: origin.clone(),
+            identity_visible: visible_ids.contains(&file.attachment_id),
+            preview_url: if pending { String::new() } else { format!("/~media-cestino/{}", file.id) },
+            size_label: size_label(u64::try_from(file.size_bytes).ok()?),
+            trashed_at: file.trashed_at,
+            pending,
+        })
+    }).collect::<Vec<_>>();
+    let mut context = tera::Context::new();
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("attachments", &items);
+    context.insert("trash_items", &trash_items);
+    context.insert("reference_index_complete", &complete);
+    context.insert("replaced", &(query.replaced == Some(1)));
+    context.insert("uploaded", &(query.uploaded == Some(1)));
+    context.insert("trashed", &(query.trashed == Some(1)));
+    context.insert("restored", &(query.restored == Some(1)));
+    context.insert("purged", &(query.purged == Some(1)));
+    context.insert("has_pending", &trash_items.iter().any(|file| file.pending));
+    Ok(no_store(render_template(&state.tera, "attachment_archive.html", context)?))
 }
 
 pub async fn show(
@@ -590,6 +774,8 @@ async fn confirm_management(
     context.insert("show_attachments", &true);
     context.insert("page_actions_visible", &true);
     context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("page_trashed_at", &page.trashed_at);
+    context.insert("page_trash_reason", &page.trash_reason);
     context.insert("can_edit_page", &true);
     context.insert("attachments_url", &service_url(path));
     context.insert("management_url", &management_url(path));
@@ -683,19 +869,194 @@ pub async fn manage_apply(
     }
 }
 
+const ARCHIVE_URL: &str = "/~archivio-allegati";
+const ARCHIVE_MANAGEMENT: &str = "/~archivio-allegati/gestione";
+
+fn archive_problem(problem: FormProblem) -> Response {
+    no_store((problem.0, problem.1).into_response())
+}
+
+fn archive_forbidden() -> Response {
+    archive_problem((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori."))
+}
+
+fn archive_notice(notice: &str) -> Response {
+    no_store(Redirect::to(&format!("{ARCHIVE_URL}?{notice}")).into_response())
+}
+
+pub async fn archive_manage_show(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ManageQuery>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store(Redirect::to("/~login").into_response()));
+    };
+    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let preview = match attachment_trash::archive_preview(&state.database, user.id, query.action, query.id, &scope).await {
+        Ok(preview) => preview,
+        Err(error) => return Ok(archive_problem(trash_problem(error))),
+    };
+    let (label, question) = match query.action {
+        TrashAction::Trash => ("Cestina", "Cestinare"),
+        TrashAction::Restore => ("Ripristina", "Ripristinare"),
+        TrashAction::Purge if preview.pending => ("Completa eliminazione", "Completare l'eliminazione di"),
+        TrashAction::Purge => ("Elimina definitivamente", "Eliminare definitivamente"),
+    };
+    let image_url = match query.action {
+        TrashAction::Trash => format!("/~media/{}/{}", query.id, preview.file_name),
+        TrashAction::Restore | TrashAction::Purge if !preview.pending => format!("/~media-cestino/{}", query.id),
+        _ => String::new(),
+    };
+    let used_by = preview.used_by.into_iter().map(|(id, path)| usage_page(0, id, path)).collect::<Vec<_>>();
+    let mut context = tera::Context::new();
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("title", &"Archivio allegati");
+    context.insert("breadcrumb", &Vec::<String>::new());
+    context.insert("attachments_url", &ARCHIVE_URL);
+    context.insert("management_url", &ARCHIVE_MANAGEMENT);
+    context.insert("attachment_csrf", &archive_form_token(&headers)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
+    context.insert("confirmation", &preview.token);
+    context.insert("target_id", &query.id);
+    context.insert("action", &query.action.as_str());
+    context.insert("is_restore", &(query.action == TrashAction::Restore));
+    context.insert("is_purge", &(query.action == TrashAction::Purge));
+    context.insert("pending", &preview.pending);
+    context.insert("action_label", &label);
+    context.insert("action_question", &question);
+    context.insert("active", &preview.active);
+    context.insert("file_name", &preview.file_name);
+    context.insert("image_url", &image_url);
+    context.insert("size_label", &size_label(u64::try_from(preview.size_bytes).unwrap_or(0)));
+    context.insert("used_by", &used_by);
+    context.insert("stale", &false);
+    Ok(no_store(render_template(&state.tera, "attachment_confirm.html", context)?))
+}
+
+pub async fn archive_manage_apply(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    headers: HeaderMap,
+    Form(form): Form<ManageForm>,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Devi effettuare il login.")));
+    };
+    if !can_edit_protected(user.role) ||
+        archive_form_token(&headers).as_deref() != Some(form.csrf.as_str()) {
+        return Ok(archive_forbidden());
+    }
+    if form.confirmation.len() != 64 || !form.confirmation.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Ok(archive_problem((StatusCode::BAD_REQUEST, "Conferma non valida.")));
+    }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    match attachment_trash::archive_apply(&state.database, &storage, user.id, form.action, form.id, &scope, &form.confirmation).await {
+        Ok(()) => Ok(archive_notice(match form.action {
+            TrashAction::Trash => "trashed=1",
+            TrashAction::Restore => "restored=1",
+            TrashAction::Purge => "purged=1",
+        })),
+        Err(error) => Ok(archive_problem(trash_problem(error))),
+    }
+}
+
+pub async fn archive_replace_show(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store(Redirect::to("/~login").into_response()));
+    };
+    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let (file, preview) = match attachment_publication::archive_replacement_preview(&state.database, user.id, id, &scope).await {
+        Ok(preview) => preview,
+        Err(error) => return Ok(archive_problem(publication_problem(error))),
+    };
+    let used_by = preview.used_by.into_iter().map(|(id, path)| usage_page(0, id, path)).collect::<Vec<_>>();
+    let mut context = tera::Context::new();
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("id", &id);
+    context.insert("file_name", &file.file_name);
+    context.insert("origin", &file.detached_from_path);
+    context.insert("active", &file.active_storage_key.is_some());
+    context.insert("image_url", &format!("/~media/{id}/{}", file.file_name));
+    context.insert("used_by", &used_by);
+    context.insert("csrf", &archive_form_token(&headers)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
+    context.insert("confirmation", &preview.token);
+    context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
+    Ok(no_store(render_template(&state.tera, "attachment_archive_replace.html", context)?))
+}
+
+pub async fn archive_replace_apply(
+    State(state): State<Arc<AppState>>,
+    Extension(storage): Extension<MediaStorage>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Devi effettuare il login.")));
+    };
+    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    let expected_token = archive_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let Ok(_slot) = UPLOAD_SLOTS.try_acquire() else {
+        return Ok(archive_problem((StatusCode::SERVICE_UNAVAILABLE, "Ci sono altri caricamenti in corso. Riprova tra poco.")));
+    };
+    let result = tokio::time::timeout(FORM_TIMEOUT, read_form(multipart, &expected_token, storage.max_upload_bytes() as usize)).await;
+    let (name, data, confirmation) = match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(problem)) => return Ok(archive_problem(problem)),
+        Err(_) => return Ok(archive_problem((StatusCode::REQUEST_TIMEOUT, "Tempo disponibile per il caricamento scaduto."))),
+    };
+    let Some(token) = confirmation else {
+        return Ok(archive_problem((StatusCode::BAD_REQUEST, "Conferma non valida.")));
+    };
+    let Some(still_authenticated) = current_user(&state, &headers).await? else {
+        return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Sessione scaduta.")));
+    };
+    if still_authenticated.id != user.id || !can_edit_protected(still_authenticated.role) {
+        return Ok(archive_forbidden());
+    }
+    let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    match attachment_publication::archive_publish(&state.database, &storage, id, user.id, &name, token, scope, data).await {
+        Ok(file) => Ok(archive_notice(&format!("{}=1#allegato-{}", if file.replaced { "replaced" } else { "uploaded" }, file.id))),
+        Err(PublishError::InvalidName) => Ok(archive_problem((StatusCode::BAD_REQUEST, "Utilizza un'immagine con lo stesso nome del file selezionato nell'archivio."))),
+        Err(error) => Ok(archive_problem(publication_problem(error))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::routes::auth::UserRole;
 
     #[test]
+    fn archive_hides_only_verified_unused_inactive_identities() {
+        for active in [false, true] {
+            for complete in [false, true] {
+                for used in [false, true] {
+                    let hidden = !active && complete && !used;
+                    assert_eq!(archive_identity_visible(active, complete, used), !hidden);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn protected_page_upload_policy_and_url_encoding() {
-        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0 };
+        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0, write_restricted: 0, trashed_at: None, trash_reason: None };
         let user = CurrentUser { id: 1, nickname: "user".into(), role: UserRole::User };
         let staff = CurrentUser { id: 2, nickname: "staff".into(), role: UserRole::Staff };
         assert!(!may_upload(&page, None));
         assert!(may_upload(&page, Some(&user)));
         page.is_protected = 1;
+        page.write_restricted = 1;
         assert!(!may_upload(&page, Some(&user)));
         assert!(may_upload(&page, Some(&staff)));
         assert_eq!(service_url("Hardware/Unità"), "/~allegati/Hardware/Unit%C3%A0");

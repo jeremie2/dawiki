@@ -58,7 +58,7 @@
     {% endif %}
 
     <section aria-labelledby="attachment-list-heading">
-        <h2 id="attachment-list-heading">Immagini allegate</h2>
+        <h2 id="attachment-list-heading">Immagini collegate alla pagina</h2>
         {% if not reference_index_complete %}
             <p class="attachment-message attachment-error" role="status">L'indice dei riferimenti non è ancora completo. Gli utilizzi mostrati sono parziali; occorre rigenerare la cache delle pagine.</p>
         {% endif %}
@@ -68,7 +68,7 @@
             <p class="attachment-hint">Usa l'URL dell'immagine nel tag HTML <code>img</code> (attributo <code>src</code>) o nella sintassi Markdown per le immagini.</p>
             <ul class="attachment-list">
             {% for file in attachments %}
-                <li class="attachment-item">
+                <li class="attachment-item" id="allegato-{{ file.id }}">
                     <a class="attachment-preview" href="{{ file.url }}">
                         <img src="{{ file.url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
                     </a>
@@ -104,6 +104,65 @@
             </ul>
         {% endif %}
     </section>
+
+    <section aria-labelledby="foreign-attachment-heading">
+        <h2 id="foreign-attachment-heading">Immagini di altre pagine</h2>
+        {% if foreign_attachments | length == 0 %}
+            <p>{% if reference_index_complete %}Nessuna immagine di altre pagine utilizzata.{% else %}Nessun riferimento verificato finora.{% endif %}</p>
+        {% else %}
+            <ul class="attachment-list">
+            {% for file in foreign_attachments %}
+                <li class="attachment-item{% if not file.active %} attachment-pending-item{% endif %}">
+                    {% if file.active %}
+                        <a class="attachment-preview" href="{{ file.url }}">
+                            <img src="{{ file.url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
+                        </a>
+                    {% endif %}
+                    <div class="attachment-info">
+                        {% if file.active %}<a class="attachment-name" href="{{ file.url }}">{{ file.file_name }}</a>{% else %}<strong>{{ file.file_name }}</strong><p class="attachment-hint attachment-pending-text">Immagine non disponibile.</p>{% endif %}
+                        <p class="attachment-hint">Provenienza: {{ file.owner_path }}</p>
+                        {% if file.management_url %}<p><a href="{{ file.management_url }}">Vai agli allegati della pagina</a></p>{% endif %}
+                    </div>
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+
+    <section aria-labelledby="detached-attachment-heading">
+        <h2 id="detached-attachment-heading">Immagini scollegate</h2>
+        {% if detached_attachments | length == 0 %}
+            <p>{% if reference_index_complete %}Nessuna immagine scollegata utilizzata.{% else %}Nessun riferimento verificato finora.{% endif %}</p>
+        {% else %}
+            <ul class="attachment-list">
+            {% for file in detached_attachments %}
+                <li class="attachment-item{% if not file.active %} attachment-pending-item{% endif %}">
+                    {% if file.active %}
+                        <a class="attachment-preview" href="{{ file.url }}">
+                            <img src="{{ file.url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
+                        </a>
+                    {% endif %}
+                    <div class="attachment-info">
+                        {% if file.active %}<a class="attachment-name" href="{{ file.url }}">{{ file.file_name }}</a>{% else %}<strong>{{ file.file_name }}</strong><p class="attachment-hint attachment-pending-text">Immagine non disponibile.</p>{% endif %}
+                        {% if file.detached_from_path %}<p class="attachment-hint">Pagina di origine eliminata: {{ file.detached_from_path }}</p>{% else %}<p class="attachment-hint">Pagina di origine eliminata.</p>{% endif %}
+                        {% if file.management_url %}<p><a href="{{ file.management_url }}">Vai all’archivio allegati</a></p>{% else %}<p class="attachment-hint">Archivio riservato allo staff.</p>{% endif %}
+                    </div>
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+
+    {% if missing_attachments | length > 0 %}
+        <div class="attachment-message attachment-error" role="status">
+            <strong>Riferimenti a immagini non disponibili</strong>
+            <ul>
+            {% for file in missing_attachments %}
+                <li>{{ file.file_name }} (ID {{ file.id }}){% if file.management_url %} · <a href="{{ file.management_url }}">Vai agli allegati</a>{% endif %}</li>
+            {% endfor %}
+            </ul>
+        </div>
+    {% endif %}
 
     {% if can_upload %}
     <details class="attachment-trash" id="attachment-trash"{% if trashed or restored or purged or has_pending %} open{% endif %}>

@@ -154,6 +154,37 @@ pub fn edit_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("edit:{token}")))
 }
 
+/// Lifecycle form token scoped to the session and stable page identity.
+pub fn lifecycle_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-lifecycle:{page_id}:{token}")))
+}
+
+/// Separate public CSRF tokens and private snapshot scope for destructive forms.
+pub fn page_delete_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-delete:{page_id}:{token}")))
+}
+
+pub fn page_delete_scope(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-delete-snapshot:{page_id}:{token}")))
+}
+
+pub fn archive_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("archive-form:{token}")))
+}
+
+pub fn archive_scope(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("archive-snapshot:{token}")))
+}
+
+/// Separate tokens for rename and redirect management.
+pub fn rename_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-rename:{page_id}:{token}")))
+}
+
+pub fn redirects_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-redirects:{token}")))
+}
+
 /// Upload tokens are scoped to both the session and the page identity.
 pub fn attachment_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("attachments:{page_id}:{token}")))

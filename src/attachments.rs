@@ -3,10 +3,12 @@
 
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct Attachment {
     pub id: i64,
-    pub owner_page_id: i64,
+    pub owner_page_id: Option<i64>,
+    pub detached_from_path: Option<String>,
+    pub detached_at: Option<String>,
     pub file_name: String,
     pub created_at: String,
     pub active_storage_key: Option<String>,
@@ -16,7 +18,7 @@ pub struct Attachment {
     pub active_uploaded_by: Option<i64>,
 }
 
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct TrashedAttachment {
     pub id: i64,
     pub attachment_id: i64,
@@ -78,6 +80,68 @@ pub async fn list_trash(
     .bind(owner_page_id)
     .fetch_all(connection)
     .await
+}
+
+/// Only identities detached from a deleted page belong to the archive.
+pub async fn list_detached(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<Attachment>, sqlx::Error> {
+    sqlx::query_as::<_, Attachment>(
+        "SELECT * FROM attachments WHERE owner_page_id IS NULL ORDER BY file_name,id",
+    ).fetch_all(connection).await
+}
+
+pub async fn list_detached_trash(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<TrashedAttachment>, sqlx::Error> {
+    sqlx::query_as::<_, TrashedAttachment>(
+        "SELECT t.* FROM attachment_trash t JOIN attachments a ON a.id=t.attachment_id
+         WHERE a.owner_page_id IS NULL ORDER BY t.id DESC",
+    ).fetch_all(connection).await
+}
+
+#[derive(sqlx::FromRow)]
+pub struct ReferencedAttachment {
+    pub attachment_id: i64,
+    pub file_name: String,
+    pub matched_id: Option<i64>,
+    pub owner_page_id: Option<i64>,
+    pub owner_path: Option<String>,
+    pub detached_from_path: Option<String>,
+    pub active: bool,
+}
+
+/// Resolve references against BOTH URL components in the verified current
+/// source bundle. An unknown ID or wrong name never attaches to another file.
+pub async fn referenced_attachments(
+    connection: &mut SqliteConnection,
+    page_id: i64,
+    render_version: i64,
+) -> Result<Vec<ReferencedAttachment>, sqlx::Error> {
+    sqlx::query_as::<_, ReferencedAttachment>(
+        "SELECT r.attachment_id,r.file_name,a.id AS matched_id,a.owner_page_id,
+                owner.path AS owner_path,a.detached_from_path,a.active_storage_key IS NOT NULL AS active
+         FROM attachment_references r
+         JOIN pages current ON current.id=r.page_id
+         LEFT JOIN attachments a ON a.id=r.attachment_id AND a.file_name=r.file_name
+         LEFT JOIN pages owner ON owner.id=a.owner_page_id
+         WHERE r.page_id=? AND current.render_version=? AND current.html IS NOT NULL AND current.toc_html IS NOT NULL
+         ORDER BY r.file_name,r.attachment_id",
+    ).bind(page_id).bind(render_version).fetch_all(connection).await
+}
+
+/// Includes even inactive detached identities (their references are broken).
+pub async fn verified_detached_usage(
+    connection: &mut SqliteConnection,
+    render_version: i64,
+) -> Result<Vec<(i64, i64, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.id,p.id,p.path FROM attachments a
+         JOIN attachment_references r ON r.attachment_id=a.id AND r.file_name=a.file_name
+         JOIN pages p ON p.id=r.page_id
+         WHERE a.owner_page_id IS NULL AND p.render_version=? AND p.html IS NOT NULL AND p.toc_html IS NOT NULL
+         ORDER BY a.id,p.path",
+    ).bind(render_version).fetch_all(connection).await
 }
 
 /// Includes the owner if its current page actually references the image.

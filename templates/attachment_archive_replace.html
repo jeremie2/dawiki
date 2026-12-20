@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Aggiorna immagine scollegata - DaWiki{% endblock title %}
+{% block page_title %}Aggiorna immagine scollegata{% endblock page_title %}
+
+{% block breadcrumb %}
+    <a href="/~archivio-allegati">Archivio allegati</a> /
+    <span aria-current="page">{{ file_name }}</span>
+{% endblock breadcrumb %}
+
+{% block content %}
+<article class="wiki-content attachments-page">
+    <section class="attachment-upload">
+        <h2>{% if active %}Sostituisci{% else %}Riattiva{% endif %} {{ file_name }}</h2>
+        {% if active %}
+            <a class="attachment-preview" href="{{ image_url }}">
+                <img src="{{ image_url }}" alt="Anteprima di {{ file_name }}">
+            </a>
+        {% endif %}
+        <p>Identità: {{ id }} · Provenienza: {{ origin }}</p>
+        <p>Il nuovo file sarà disponibile allo stesso URL. {% if active %}L'immagine attuale verrà conservata nel cestino.{% endif %}</p>
+        {% if used_by | length > 0 %}
+            <p>Pagine interessate:</p>
+            <ul class="attachment-usage">{% for usage in used_by %}<li><a href="{{ usage.url }}">{{ usage.path }}</a></li>{% endfor %}</ul>
+        {% else %}
+            <p>Nessun riferimento locale rilevato.</p>
+        {% endif %}
+        <p>Seleziona un file con lo stesso nome, <strong>{{ file_name }}</strong> (massimo {{ max_upload_label }}).</p>
+        <form method="post" action="/~archivio-allegati/sostituisci/{{ id }}" enctype="multipart/form-data">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="confirmation" value="{{ confirmation }}">
+            <div class="attachment-upload-controls">
+                <input type="file" name="file" accept=".png,.jpg,.jpeg,.gif,.webp" aria-label="Seleziona un’immagine" required>
+                <button class="diff-submit" type="submit">{% if active %}Conferma sostituzione{% else %}Conferma caricamento{% endif %}</button>
+            </div>
+            <p><a href="/~archivio-allegati{% if active %}#allegato-{{ id }}{% elif used_by | length > 0 %}#allegato-{{ id }}{% endif %}">Annulla</a></p>
+        </form>
+    </section>
+</article>
+{% endblock content %}

@@ -79,8 +79,8 @@ pub async fn serve_trashed(
     let row = sqlx::query_as::<_, (String, String, String, i64)>(
         "SELECT a.file_name,t.storage_key,t.media_type,t.size_bytes
          FROM attachment_trash t JOIN attachments a ON a.id=t.attachment_id
-         JOIN pages p ON p.id=a.owner_page_id JOIN users u ON u.id=?
-         WHERE t.id=? AND t.purge_pending=0 AND (u.role IN ('staff','admin') OR (u.role='user' AND p.is_protected=0))",
+         LEFT JOIN pages p ON p.id=a.owner_page_id JOIN users u ON u.id=?
+         WHERE t.id=? AND t.purge_pending=0 AND (u.role IN ('staff','admin') OR (u.role='user' AND p.write_restricted=0))",
     ).bind(actor.id).bind(id).fetch_optional(&state.database).await;
     let (name, key, stored_type, size) = match row {
         Ok(Some(row)) => row,

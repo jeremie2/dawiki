@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Archivio allegati - DaWiki{% endblock title %}
+{% block page_title %}Archivio allegati{% endblock page_title %}
+
+{% block content %}
+<article class="wiki-content attachments-page">
+    {% if replaced %}<p class="attachment-message attachment-success" role="status">Immagine sostituita. Il file originale è stato conservato nel cestino.</p>{% endif %}
+    {% if uploaded %}<p class="attachment-message attachment-success" role="status">Immagine riattivata.</p>{% endif %}
+    {% if trashed %}<p class="attachment-message attachment-success" role="status">Immagine cestinata.</p>{% endif %}
+    {% if restored %}<p class="attachment-message attachment-success" role="status">Immagine ripristinata.</p>{% endif %}
+    {% if purged %}<p class="attachment-message attachment-success" role="status">File eliminato definitivamente dal cestino.</p>{% endif %}
+    <p>Immagini senza una pagina proprietaria. Gli URL originali restano validi finché il file è attivo.</p>
+    {% if not reference_index_complete %}
+        <p class="attachment-message attachment-error" role="status">L'indice dei riferimenti non è ancora completo. Gli utilizzi mostrati sono parziali; occorre rigenerare la cache delle pagine.</p>
+    {% endif %}
+    <section aria-labelledby="archive-list-heading">
+        <h2 id="archive-list-heading">Immagini scollegate</h2>
+        {% if attachments | length == 0 %}
+            <p>Nessuna immagine scollegata attiva o ancora utilizzata.</p>
+        {% else %}
+            <ul class="attachment-list">
+            {% for file in attachments %}
+                <li id="allegato-{{ file.id }}" class="attachment-item{% if not file.active %} attachment-pending-item{% endif %}">
+                    {% if file.active %}
+                        <a class="attachment-preview" href="{{ file.url }}">
+                            <img src="{{ file.url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
+                        </a>
+                    {% endif %}
+                    <div class="attachment-info">
+                        {% if file.active %}<a class="attachment-name" href="{{ file.url }}">{{ file.file_name }}</a>{% else %}<strong>{{ file.file_name }}</strong><p class="attachment-hint attachment-pending-text">Immagine non disponibile.</p>{% endif %}
+                        <p class="attachment-hint">ID {{ file.id }}{% if file.size_label %} · {{ file.size_label }}{% endif %}</p>
+                        <p>Pagina di origine: {{ file.origin }}</p>
+                        <p class="attachment-hint">Scollegata il: <time data-relative-date datetime="{{ file.detached_at | replace(from=" ", to="T") }}Z" title="{{ file.detached_at }} (UTC)">{{ file.detached_at }} (UTC)</time></p>
+                        {% if file.used_by | length > 0 %}
+                            <p class="attachment-hint">Utilizzata in:</p>
+                            <ul class="attachment-usage">
+                            {% for usage in file.used_by %}
+                                <li><a href="{{ usage.url }}">{{ usage.path }}</a></li>
+                            {% endfor %}
+                            </ul>
+                        {% elif reference_index_complete %}
+                            <p class="attachment-hint">Nessun riferimento locale rilevato.</p>
+                        {% else %}
+                            <p class="attachment-hint">Nessun riferimento verificato finora.</p>
+                        {% endif %}
+                        {% if reference_index_complete %}
+                            <p class="attachment-manage-actions">
+                                <a class="attachment-action" href="/~archivio-allegati/sostituisci/{{ file.id }}">{% if file.active %}Sostituisci{% else %}Carica nuovo file{% endif %}</a>
+                                {% if file.active %}<a class="attachment-action" href="/~archivio-allegati/gestione?action=trash&amp;id={{ file.id }}">Cestina</a>{% endif %}
+                            </p>
+                        {% endif %}
+                    </div>
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+    <details class="attachment-trash"{% if trashed or restored or purged or has_pending or replaced %} open{% endif %}>
+        <summary>Cestino ({{ trash_items | length }})</summary>
+        {% if trash_items | length == 0 %}
+            <p class="attachment-hint">Il cestino è vuoto.</p>
+        {% else %}
+            <ul class="attachment-list">
+            {% for file in trash_items %}
+                <li class="attachment-item{% if file.pending %} attachment-pending-item{% endif %}">
+                    {% if not file.pending %}
+                        <a class="attachment-preview" href="{{ file.preview_url }}">
+                            <img src="{{ file.preview_url }}" alt="Anteprima di {{ file.file_name }}" loading="lazy" decoding="async">
+                        </a>
+                    {% endif %}
+                    <div class="attachment-info">
+                        <strong>{{ file.file_name }}</strong>
+                        {% if file.identity_visible %}
+                            <p><a href="#allegato-{{ file.attachment_id }}">Identità dell'immagine (ID {{ file.attachment_id }})</a></p>
+                        {% else %}
+                            <p class="attachment-hint">ID {{ file.attachment_id }} · Pagina di origine: {{ file.origin }}</p>
+                        {% endif %}
+                        <p class="attachment-hint">{{ file.size_label }} · Cestinazione: <time data-relative-date datetime="{{ file.trashed_at | replace(from=" ", to="T") }}Z" title="{{ file.trashed_at }} (UTC)">{{ file.trashed_at }} (UTC)</time></p>
+                        {% if file.pending %}<p class="attachment-hint attachment-pending-text">Eliminazione in sospeso. Il file non è più recuperabile.</p>{% endif %}
+                        {% if reference_index_complete %}
+                            <p class="attachment-manage-actions">
+                                {% if not file.pending %}<a class="attachment-action" href="/~archivio-allegati/gestione?action=restore&amp;id={{ file.id }}">Ripristina</a>{% endif %}
+                                {% if not file.identity_visible %}<a class="attachment-action" href="/~archivio-allegati/sostituisci/{{ file.attachment_id }}">Carica nuovo file</a>{% endif %}
+                                <a class="attachment-action attachment-danger" href="/~archivio-allegati/gestione?action=purge&amp;id={{ file.id }}">{% if file.pending %}Completa eliminazione{% else %}Elimina definitivamente{% endif %}</a>
+                            </p>
+                        {% endif %}
+                    </div>
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    </details>
+</article>
+{% endblock content %}

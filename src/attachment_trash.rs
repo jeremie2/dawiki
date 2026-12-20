@@ -55,13 +55,16 @@ pub(crate) async fn staff_allowed(
     ).bind(actor_id).fetch_one(connection).await
 }
 
-async fn check_purge_permission(
+async fn check_scope_permission(
     connection: &mut SqliteConnection,
-    page_id: i64,
+    page_id: Option<i64>,
     actor_id: i64,
+    purge: bool,
 ) -> Result<(), PublishError> {
-    attachment_publication::check_permission(connection, page_id, actor_id).await?;
-    if !staff_allowed(connection, actor_id).await? {
+    if let Some(page_id) = page_id {
+        attachment_publication::check_permission(connection, page_id, actor_id).await?;
+    }
+    if (purge || page_id.is_none()) && !staff_allowed(connection, actor_id).await? {
         return Err(PublishError::Forbidden);
     }
     Ok(())
@@ -71,25 +74,21 @@ async fn check_purge_permission(
 /// requested ID is scoped to the owner; a trash ID is not an attachment ID.
 async fn snapshot(
     connection: &mut SqliteConnection,
-    page_id: i64,
+    page_id: Option<i64>,
     actor_id: i64,
     action: TrashAction,
     id: i64,
     scope: &str,
 ) -> Result<Snapshot, PublishError> {
-    if action == TrashAction::Purge {
-        check_purge_permission(connection, page_id, actor_id).await?;
-    } else {
-        attachment_publication::check_permission(connection, page_id, actor_id).await?;
-    }
+    check_scope_permission(connection, page_id, actor_id, action == TrashAction::Purge).await?;
     if id <= 0 { return Err(PublishError::Conflict); }
     let attachment = match action {
         TrashAction::Trash => sqlx::query_as::<_, Attachment>(
-            "SELECT * FROM attachments WHERE id=? AND owner_page_id=?",
+            "SELECT * FROM attachments WHERE id=? AND owner_page_id IS ?",
         ).bind(id).bind(page_id).fetch_optional(&mut *connection).await?,
         TrashAction::Restore | TrashAction::Purge => sqlx::query_as::<_, Attachment>(
             "SELECT a.* FROM attachments a JOIN attachment_trash t ON t.attachment_id=a.id
-             WHERE t.id=? AND a.owner_page_id=?",
+             WHERE t.id=? AND a.owner_page_id IS ?",
         ).bind(id).bind(page_id).fetch_optional(&mut *connection).await?,
     }.ok_or(PublishError::Conflict)?;
     if media_storage::media_type(&attachment.file_name).is_none() {
@@ -136,9 +135,9 @@ async fn snapshot(
     Ok(Snapshot { attachment, discarded, preview })
 }
 
-pub async fn preview(
+async fn preview_scope(
     db: &SqlitePool,
-    page_id: i64,
+    page_id: Option<i64>,
     actor_id: i64,
     action: TrashAction,
     id: i64,
@@ -187,16 +186,16 @@ async fn check_blob(
 async fn finish_purge(
     db: SqlitePool,
     storage: MediaStorage,
-    page_id: i64,
+    page_id: Option<i64>,
     actor_id: i64,
     id: i64,
     key: String,
 ) -> Result<(), PublishError> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    check_purge_permission(&mut tx, page_id, actor_id).await?;
+    check_scope_permission(&mut tx, page_id, actor_id, true).await?;
     let row: Option<String> = sqlx::query_scalar(
         "SELECT t.storage_key FROM attachment_trash t JOIN attachments a ON a.id=t.attachment_id
-         WHERE t.id=? AND a.owner_page_id=? AND t.purge_pending=1",
+         WHERE t.id=? AND a.owner_page_id IS ? AND t.purge_pending=1",
     ).bind(id).bind(page_id).fetch_optional(&mut *tx).await?;
     let Some(reserved_key) = row else {
         // Another completing worker may already have removed the row. Never
@@ -221,7 +220,7 @@ async fn finish_purge(
 async fn purge(
     db: &SqlitePool,
     storage: &MediaStorage,
-    page_id: i64,
+    page_id: Option<i64>,
     actor_id: i64,
     id: i64,
     scope: &str,
@@ -249,10 +248,12 @@ async fn purge(
         if changed != 1 { return Err(PublishError::InconsistentMetadata); }
         // Log the first irreversible decision once, even if cleanup has to
         // be retried by another moderator. No active image or reference changes.
-        revision_store::record_attachment_change(
-            &mut tx, page_id, actor_id,
-            &format!("Eliminazione definitiva allegato: {}", state.attachment.file_name),
-        ).await?;
+        if let Some(page_id) = page_id {
+            revision_store::record_attachment_change(
+                &mut tx, page_id, actor_id,
+                &format!("Eliminazione definitiva allegato: {}", state.attachment.file_name),
+            ).await?;
+        }
     }
     tx.commit().await.map_err(PublishError::CommitUncertain)?;
 
@@ -274,10 +275,10 @@ async fn purge(
     }
 }
 
-pub async fn apply(
+async fn apply_scope(
     db: &SqlitePool,
     storage: &MediaStorage,
-    page_id: i64,
+    page_id: Option<i64>,
     actor_id: i64,
     action: TrashAction,
     id: i64,
@@ -333,13 +334,43 @@ pub async fn apply(
         TrashAction::Restore => "Ripristinato",
         TrashAction::Purge => unreachable!("purge uses its own transaction"),
     };
-    revision_store::record_attachment_change(
-        &mut tx, page_id, actor_id, &format!("{verb} allegato: {}", attachment.file_name),
-    ).await?;
+    if let Some(page_id) = page_id {
+        revision_store::record_attachment_change(
+            &mut tx, page_id, actor_id, &format!("{verb} allegato: {}", attachment.file_name),
+        ).await?;
+    }
     // No files have been changed, so even an uncertain commit leaves all blobs
     // available. Do not try to undo a possibly committed metadata operation.
     tx.commit().await.map_err(PublishError::CommitUncertain)?;
     Ok(())
+}
+
+// Keep the existing page-owned API; the archive uses an explicitly
+// different scope and always requires staff privileges.
+pub async fn preview(
+    db: &SqlitePool, page_id: i64, actor_id: i64, action: TrashAction, id: i64, scope: &str,
+) -> Result<TrashPreview, PublishError> {
+    preview_scope(db, Some(page_id), actor_id, action, id, scope).await
+}
+
+pub async fn archive_preview(
+    db: &SqlitePool, actor_id: i64, action: TrashAction, id: i64, scope: &str,
+) -> Result<TrashPreview, PublishError> {
+    preview_scope(db, None, actor_id, action, id, scope).await
+}
+
+pub async fn apply(
+    db: &SqlitePool, storage: &MediaStorage, page_id: i64, actor_id: i64,
+    action: TrashAction, id: i64, scope: &str, token: &str,
+) -> Result<(), PublishError> {
+    apply_scope(db, storage, Some(page_id), actor_id, action, id, scope, token).await
+}
+
+pub async fn archive_apply(
+    db: &SqlitePool, storage: &MediaStorage, actor_id: i64,
+    action: TrashAction, id: i64, scope: &str, token: &str,
+) -> Result<(), PublishError> {
+    apply_scope(db, storage, None, actor_id, action, id, scope, token).await
 }
 
 #[cfg(test)]

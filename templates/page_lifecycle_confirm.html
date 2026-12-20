@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{% if is_restore %}Ripristino pagina{% else %}Cestinazione pagina{% endif %} - DaWiki{% endblock title %}
+{% block page_title %}{% if is_restore %}Ripristino{% else %}Cestinazione{% endif %}: {{ title }}{% endblock page_title %}
+{% block breadcrumb %}
+    {% for item in breadcrumb %}<a href="{{ item.href }}">{{ item.label }}</a>{% if not loop.last %}/{% endif %}{% endfor %}
+{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel">
+    {% if is_restore %}
+        <p>La pagina verrà rimossa dal cestino e tornerà modificabile secondo i suoi normali permessi. Il contenuto, le revisioni e gli allegati non verranno modificati.</p>
+    {% else %}
+        <p>La pagina resterà consultabile al suo indirizzo. Solo staff e amministratori potranno modificarla o gestirne gli allegati. Non verrà cancellato alcun contenuto.</p>
+    {% endif %}
+    <form method="post" action="{{ lifecycle_url }}">
+        <input type="hidden" name="page_id" value="{{ page_id }}">
+        <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="{% if is_restore %}restore{% else %}trash{% endif %}">
+        <label for="lifecycle-comment">{% if is_restore %}Commento (facoltativo){% else %}Motivazione pubblica (facoltativa){% endif %}</label>
+        <input id="lifecycle-comment" name="comment" maxlength="250">
+        <div class="restore-actions">
+            <a href="{{ page_url }}">Annulla</a>
+            <button type="submit" class="diff-submit">{% if is_restore %}Conferma ripristino{% else %}Conferma cestinazione{% endif %}</button>
+        </div>
+    </form>
+</section>
+{% endblock content %}
