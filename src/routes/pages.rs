@@ -843,6 +843,7 @@ mod permission_tests {
 pub fn insert_navigation_context(context: &mut Context, user: Option<&crate::routes::auth::CurrentUser>) {
     context.insert("authenticated", &user.is_some());
     context.insert("can_manage_redirects", &user.is_some_and(|u| can_edit_protected(u.role)));
+    context.insert("can_manage_archive", &user.is_some_and(|u| can_edit_protected(u.role)));
     if let Some(user) = user {
         context.insert("current_nickname", &user.nickname);
         context.insert("personal_page_url", &format!("/{}", user.nickname));

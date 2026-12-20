@@ -54,6 +54,63 @@ struct AttachmentItem {
 }
 
 #[derive(Serialize)]
+struct ReferencedItem {
+    id: i64,
+    file_name: String,
+    url: String,
+    active: bool,
+    owner_path: Option<String>,
+    management_url: Option<String>,
+    detached_from_path: Option<String>,
+}
+
+/// Categorize the current page's verified references. Public views reveal
+/// neither foreign trash metadata nor physical keys. Unknown targets are
+/// reported as missing, not silently attributed to an ID with a different name.
+fn referenced_items(
+    rows: Vec<attachments::ReferencedAttachment>,
+    page_id: i64,
+    can_manage_archive: bool,
+) -> (Vec<ReferencedItem>, Vec<ReferencedItem>, Vec<ReferencedItem>) {
+    let (mut foreign, mut detached, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for row in rows {
+        let active = row.active && media_storage::media_type(&row.file_name).is_some();
+        let resolved = row.matched_id.is_some();
+        if resolved && row.owner_page_id == Some(page_id) && active {
+            continue; // already listed among the owner's active attachments
+        }
+        let management_url = if let Some(path) = row.owner_path.as_deref() {
+            if active {
+                Some(format!("{}#allegato-{}", service_url(path), row.attachment_id))
+            } else {
+                Some(service_url(path))
+            }
+        } else if resolved && row.owner_page_id.is_none() && can_manage_archive {
+            Some(format!("/~archivio-allegati#allegato-{}", row.attachment_id))
+        } else {
+            None
+        };
+        let item = ReferencedItem {
+            id: row.attachment_id,
+            url: if active { format!("/~media/{}/{}", row.attachment_id, row.file_name) } else { String::new() },
+            file_name: row.file_name,
+            active,
+            owner_path: row.owner_path,
+            management_url,
+            detached_from_path: if can_manage_archive { row.detached_from_path } else { None },
+        };
+        if !resolved || row.owner_page_id == Some(page_id) {
+            missing.push(item);
+        } else if row.owner_page_id.is_some() {
+            foreign.push(item);
+        } else {
+            detached.push(item);
+        }
+    }
+    (foreign, detached, missing)
+}
+
+#[derive(Serialize)]
 struct TrashItem {
     id: i64,
     file_name: String,
@@ -182,6 +239,17 @@ async fn render_list(
     {
         usage.entry(attachment_id).or_default().push(usage_page(page.id, page_id, using_path));
     }
+    // Keep the editor's owned-only JSON contract unchanged. The reverse
+    // inventory belongs to the HTML attachments page.
+    let can_manage_archive = if !json_format && user.as_ref().is_some_and(|u| can_edit_protected(u.role)) {
+        attachment_trash::staff_allowed(&mut *tx, user.as_ref().expect("staff user").id).await?
+    } else { false };
+    let (foreign_items, detached_items, missing_items) = if json_format {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
+        referenced_items(attachments::referenced_attachments(&mut *tx, page.id, RENDER_VERSION).await?,
+            page.id, can_manage_archive)
+    };
     // Only users who may edit the owner see trash metadata/preview IDs.
     // The editor's JSON continues to contain active attachments only.
     let trash_items = if can_upload && !json_format {
@@ -252,6 +320,9 @@ async fn render_list(
     context.insert("can_upload", &can_upload);
     context.insert("attachments_url", &service_url(path));
     context.insert("attachments", &items);
+    context.insert("foreign_attachments", &foreign_items);
+    context.insert("detached_attachments", &detached_items);
+    context.insert("missing_attachments", &missing_items);
     context.insert("reference_index_complete", &reference_index_complete);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
     context.insert("uploaded", &notice);
@@ -279,6 +350,90 @@ async fn render_list(
         *response.status_mut() = status;
     }
     Ok(no_store(response))
+}
+
+#[derive(Serialize)]
+struct ArchivedItem {
+    id: i64,
+    file_name: String,
+    url: String,
+    active: bool,
+    size_label: Option<String>,
+    origin: String,
+    detached_at: String,
+    used_by: Vec<UsagePage>,
+}
+
+#[derive(Serialize)]
+struct ArchivedTrashItem {
+    id: i64,
+    attachment_id: i64,
+    file_name: String,
+    preview_url: String,
+    size_label: String,
+    trashed_at: String,
+    pending: bool,
+}
+
+/// Staff-only inventory of detached identities and their trash. Mutations
+/// are deliberately not exposed until the page-deletion workflow is ready.
+pub async fn archive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(no_store(Redirect::to("/~login").into_response()));
+    };
+    if !can_edit_protected(user.role) {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
+    }
+    let mut tx = state.database.begin().await?;
+    if !attachment_trash::staff_allowed(&mut *tx, user.id).await? {
+        return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
+    }
+    let complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
+    let files = attachments::list_detached(&mut *tx).await?;
+    let trash = attachments::list_detached_trash(&mut *tx).await?;
+    let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
+    for (attachment_id, page_id, using_path) in attachments::verified_detached_usage(&mut *tx, RENDER_VERSION).await? {
+        // There is no owning page, so no reference can be "this page".
+        usage.entry(attachment_id).or_default().push(usage_page(0, page_id, using_path));
+    }
+    tx.commit().await?;
+
+    let names = files.iter().map(|file| (file.id, file.file_name.clone())).collect::<HashMap<_, _>>();
+    let items = files.into_iter().map(|file| {
+        let active = file.active_storage_key.is_some() && media_storage::media_type(&file.file_name).is_some();
+        ArchivedItem {
+            id: file.id,
+            url: if active { format!("/~media/{}/{}", file.id, file.file_name) } else { String::new() },
+            file_name: file.file_name,
+            active,
+            size_label: file.active_size_bytes.and_then(|size| u64::try_from(size).ok()).map(size_label),
+            origin: file.detached_from_path.unwrap_or_default(),
+            detached_at: file.detached_at.unwrap_or_default(),
+            used_by: usage.remove(&file.id).unwrap_or_default(),
+        }
+    }).collect::<Vec<_>>();
+    let trash_items = trash.into_iter().filter_map(|file| {
+        let name = names.get(&file.attachment_id)?;
+        let pending = file.purge_pending == 1;
+        Some(ArchivedTrashItem {
+            id: file.id,
+            attachment_id: file.attachment_id,
+            file_name: name.clone(),
+            preview_url: if pending { String::new() } else { format!("/~media-cestino/{}", file.id) },
+            size_label: size_label(u64::try_from(file.size_bytes).ok()?),
+            trashed_at: file.trashed_at,
+            pending,
+        })
+    }).collect::<Vec<_>>();
+    let mut context = tera::Context::new();
+    insert_navigation_context(&mut context, Some(&user));
+    context.insert("attachments", &items);
+    context.insert("trash_items", &trash_items);
+    context.insert("reference_index_complete", &complete);
+    Ok(no_store(render_template(&state.tera, "attachment_archive.html", context)?))
 }
 
 pub async fn show(

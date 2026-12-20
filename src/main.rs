@@ -120,6 +120,7 @@ async fn main() {
         .route("/~stato-pagina/{*path}", get(routes::page_lifecycle::show).post(routes::page_lifecycle::apply))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
+        .route("/~archivio-allegati", get(routes::page_attachments::archive))
         .route("/~allegati/{*path}",
             get(routes::page_attachments::show)
                 .post(routes::page_attachments::upload)
