@@ -23,7 +23,7 @@ body {
     max-width: 1440px;
     margin: 0 auto 20px;
     font-family: sans-serif;
-    font-size: 18px;
+    font-size: 16px;
     background-color: #151515;
     color: #e1e1e1;
 }
@@ -289,6 +289,46 @@ button {
 }
 
 /* ################################### */
+/* ######## LOGO and HOMEPAGE ######## */
+/* ################################### */
+
+.logo-background {
+    background-color:  var(--panel-background);
+    border-radius: 10px;
+    padding: 25px;
+    text-align: center;
+}
+
+.logo {
+    font-weight: bold;
+    font-size: clamp(2rem, calc(1.625rem + 2vw), 3.125rem);
+    text-decoration: underline;
+    text-decoration-color: var(--panel-accent);
+}
+
+.slogan {
+    /*font-size: clamp(1.5rem, 1.25rem + 1.33vw, 2.25rem);*/
+    font-size: clamp(1.25rem, 1.083rem + 0.89vw, 1.75rem);
+    padding-top: 15px;
+}
+
+.area {
+  --gap: 1.2rem; /* 24px di spazio tra i div */
+  --cols: 3;     /* Numero massimo di colonne */
+  --min-col-width: 280px; /* Larghezza minima di ogni card prima di andare a capo */
+
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(
+      min(100%, max(var(--min-col-width), calc((100% - (var(--cols) - 1) * var(--gap)) / var(--cols)))),
+      1fr
+    )
+  );
+}
+
+/* ################################### */
 /* ############ LIGHT MODE ########### */
 /* ################################### */
 
@@ -399,8 +439,16 @@ button {
     #preview blockquote a:not(table *, pre *) {
         color: #333;
     }
-}
 
+    .logo, .slogan,
+    .logo a, .slogan a {
+        color: #e1e1e1;
+    } 
+
+    .area a {
+        color: #e1e1e1;
+    }  
+}
 
 /* Metadata banner for a numbered revision. */
 .revision-notice {
@@ -415,7 +463,6 @@ button {
 .revision-notice a {
     color: var(--panel-link);
 }
-
 
 /* Unified Markdown comparison. */
 .diff-submit {
@@ -491,7 +538,6 @@ button {
     .page-management-panel input::placeholder { color: #666; }
     .page-management-panel .diff-submit { background: #f6f5f5; }
 }
-
 
 /* Recent changes: keep long paths and comments inside the table. */
 .recent-changes-table { overflow-x: auto; }
