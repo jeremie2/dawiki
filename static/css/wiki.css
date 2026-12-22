@@ -333,6 +333,10 @@ button {
 /* ################################### */
 
 @media screen and (prefers-color-scheme: light) {
+    :root {
+        --panel-background: #2c2e45;
+    }
+
     body {
         background-color: #d9e0ec;
         color: #333;
