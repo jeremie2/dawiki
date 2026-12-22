@@ -8,6 +8,7 @@ pub mod page_delete;
 pub mod page_rename;
 pub mod redirects;
 pub mod categories;
+pub mod search;
 
 #[cfg(test)]
 mod metadata_tests;

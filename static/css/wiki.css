@@ -838,3 +838,69 @@ button {
         color-scheme: light;
     }
 }
+
+/* Search: native form controls, shared colors and a responsive result list. */
+.wiki-search-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+    align-items: end;
+    gap: 12px;
+}
+.wiki-search-query {
+    grid-column: 1 / -1;
+}
+.wiki-search-field {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+.wiki-search-field label {
+    font-weight: 600;
+}
+.wiki-search-field input,
+.wiki-search-field select {
+    width: 100%;
+    min-width: 0;
+    padding: 9px 10px;
+    border: 1px solid #777;
+    border-radius: 6px;
+    background: #151515;
+    color: #e1e1e1;
+    color-scheme: dark;
+    font: inherit;
+}
+.wiki-search-actions,
+.wiki-search-pagination {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.wiki-search-actions button {
+    background: var(--panel-background);
+    color: var(--panel-text);
+    margin: 0;
+    font: inherit;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.wiki-search-results,
+.wiki-search-hint {
+    margin-top: 20px;
+}
+.wiki-search-results {
+    padding-top: 16px;
+    border-top: 1px solid #777;
+}
+.wiki-search-pagination {
+    margin-top: 16px;
+}
+@media (prefers-color-scheme: light) {
+    .wiki-search-field input,
+    .wiki-search-field select {
+        background: #fcfcfc;
+        color: #333;
+        border-color: #888;
+        color-scheme: light;
+    }
+}

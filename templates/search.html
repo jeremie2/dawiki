@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Ricerca - DaWiki{% endblock title %}
+{% block page_title %}Ricerca{% endblock page_title %}
+{% block breadcrumb %}<a href="/">Home</a> / Ricerca{% endblock breadcrumb %}
+{% block content %}
+<article class="wiki-content search-page">
+    <form class="wiki-search-form" method="get" action="/~ricerca">
+        <div class="wiki-search-field wiki-search-query">
+            <label for="search-query">Cerca</label>
+            <input id="search-query" type="search" name="q" value="{{ q }}" maxlength="255" placeholder="Parola, frase o percorso della pagina">
+        </div>
+        <div class="wiki-search-field">
+            <label for="search-mode">Cerca in</label>
+            <select id="search-mode" name="mode">
+                <option value="title"{% if search_mode == "title" %} selected{% endif %}>Titolo o percorso</option>
+                <option value="text"{% if search_mode == "text" %} selected{% endif %}>Testo</option>
+                <option value="subpages"{% if search_mode == "subpages" %} selected{% endif %}>Sottopagine</option>
+            </select>
+        </div>
+        <div class="wiki-search-field">
+            <label for="search-version">Versione Ubuntu</label>
+            <select id="search-version" name="version">
+                <option value="">Qualsiasi versione</option>
+                {% if supported %}
+                <optgroup label="Versioni supportate">
+                    {% for release in supported %}
+                    <option value="{{ release.version }}"{% if release.selected %} selected{% endif %}>{{ release.version }}{% if release.is_lts %} LTS{% endif %}</option>
+                    {% endfor %}
+                </optgroup>
+                {% endif %}
+                {% if previous %}
+                <optgroup label="Versioni precedenti">
+                    {% for release in previous %}
+                    <option value="{{ release.version }}"{% if release.selected %} selected{% endif %}>{{ release.version }}{% if release.is_lts %} LTS{% endif %}</option>
+                    {% endfor %}
+                </optgroup>
+                {% endif %}
+            </select>
+        </div>
+        <div class="wiki-search-field">
+            <label for="search-category">Categoria</label>
+            <select id="search-category" name="category">
+                <option value="">Qualsiasi categoria</option>
+                {% for group in category_groups %}
+                <optgroup label="{{ group.label }}">
+                    {% for category in group.options %}
+                    <option value="{{ category.id }}"{% if category.checked %} selected{% endif %}>{{ category.name }}</option>
+                    {% endfor %}
+                </optgroup>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="wiki-search-actions">
+            <button type="submit">Cerca</button>
+            <a href="/~ricerca">Azzera</a>
+        </div>
+    </form>
+    {% if has_filters %}
+    <section class="wiki-search-results" aria-label="Risultati della ricerca">
+        {% if pages %}
+        <p>Risultati {{ first_result }}–{{ last_result }}{% if has_more %} (altri risultati disponibili){% endif %}</p>
+        <ul class="category-page-list">
+            {% for page in pages %}
+            <li><a href="{{ page.href }}">{{ page.path }}</a>{% if page.custom_title %} — {{ page.custom_title }}{% endif %}</li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p>Nessun risultato.</p>
+        {% endif %}
+        {% if previous_url or next_url %}
+        <nav class="wiki-search-pagination" aria-label="Pagine dei risultati">
+            {% if previous_url %}<a href="{{ previous_url }}">« Precedenti</a>{% endif %}
+            {% if next_url %}<a href="{{ next_url }}">Successivi »</a>{% endif %}
+        </nav>
+        {% endif %}
+    </section>
+    {% else %}
+    <p class="wiki-search-hint">Inserisci un testo, un percorso (per esempio Hardware/Video in modalità Sottopagine) oppure seleziona una versione di Ubuntu o una categoria.</p>
+    {% endif %}
+</article>
+{% endblock content %}

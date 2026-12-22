@@ -117,6 +117,7 @@ async fn main() {
         .route("/~rinomina/{*path}", get(routes::page_rename::show).post(routes::page_rename::apply))
         .route("/~redirect", get(routes::redirects::list).post(routes::redirects::create))
         .route("/~redirect/elimina", post(routes::redirects::remove))
+        .route("/~ricerca", get(routes::search::view))
         .route("/~categorie", get(routes::categories::index))
         .route("/~categoria/{name}", get(routes::categories::view))
         .route("/~gestione-categorie", get(routes::categories::manage)

@@ -16,7 +16,8 @@ Una categoria ancora usata nel presente o nello storico non può essere eliminat
 
 Le categorie sono facoltative: un avviso suggerisce di sceglierne almeno una,
 ma non blocca un salvataggio senza associazioni. Non fanno parte del Markdown.
-L'editor mostra il catalogo raggruppato per Guide, Servizio e Comunità.
+L'editor mostra il catalogo raggruppato per Guide, Servizio e Comunità
+in un pannello richiudibile, inizialmente chiuso, con il conteggio delle selezioni.
 
 Il campo `metadata.category_ids` del JSON contiene un array di ID interi.
 L'omissione (o null) conserva la selezione corrente durante una modifica,
@@ -64,7 +65,7 @@ sessione, del ruolo, del token CSRF e del nome/gruppo attesi dal modulo.
 Non occorre una nuova migrazione.
 
 Il menu Azioni contiene l'accesso all'indice pubblico e, per staff/admin,
-al pannello di gestione. I filtri di ricerca appartengono agli step successivi.
+al pannello di gestione. È possibile filtrare per categoria nella [ricerca](ricerca.md).
 
 ## Collaudo
 

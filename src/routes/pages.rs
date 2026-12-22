@@ -593,6 +593,9 @@ async fn view_page_by_path(
         }
     }
     context.insert("show_source", &show_source);
+    if !show_source && page.trashed_at.is_none() {
+        context.insert("subpages_url", &super::search::subpages_url(path));
+    }
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
     let allowed = user.as_ref().is_some_and(|u| can_edit_restricted(u.role, page.write_restricted));
