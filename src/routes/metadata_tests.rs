@@ -913,11 +913,11 @@ async fn category_memberships_are_optional_validated_and_revisioned() {
         State(state.clone()), Path("Prova".into()), HeaderMap::new(),
     ).await.unwrap()).await;
     assert!(body.contains("page-category") && body.contains("WikiDoc") && body.contains("DaRevisionare"));
-    assert!(!body.contains(">Hardware</span>"));
+    assert!(!body.contains(">Hardware</a>"));
     let old_body = html(pages::view_revision(
         State(state.clone()), Path((1, "Prova".into())), HeaderMap::new(),
     ).await.unwrap()).await;
-    assert!(old_body.contains(">Hardware</span>") && !old_body.contains(">WikiDoc</span>"));
+    assert!(old_body.contains(">Hardware</a>") && !old_body.contains(">WikiDoc</a>"));
     let diff = html(pages::view_diff(
         State(state.clone()), Path("Prova".into()),
         Query(serde_json::from_value(json!({"old":1,"new":2})).unwrap()), HeaderMap::new(),
@@ -998,4 +998,66 @@ async fn non_editor_revisions_snapshot_categories_and_snapshot_failure_rolls_bac
         assert_eq!(category_ids(&historical_metadata(&state, 1, number).await), vec![review]);
     }
     assert_eq!(category_ids(&historical_metadata(&state, 1, 1).await), vec![hardware]);
+}
+
+#[tokio::test]
+async fn category_catalog_public_views_and_privileged_mutations() {
+    use super::categories;
+    let state = fixture().await;
+    let admin = headers(2);
+    let standard = headers(1);
+    let csrf = auth::category_form_token(&admin, 0).unwrap();
+    let create_values = json!({"name":"Unità video", "category_group":"guide", "csrf":csrf});
+
+    assert_eq!(categories::manage(State(state.clone()), HeaderMap::new()).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(categories::manage(State(state.clone()), standard.clone()).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(categories::create(State(state.clone()), standard.clone(),
+        Form(serde_json::from_value(create_values.clone()).unwrap())).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(categories::create(State(state.clone()), admin.clone(),
+        Form(serde_json::from_value(create_values).unwrap())).await.unwrap().status(), StatusCode::SEE_OTHER);
+    let cid: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='Unità video'")
+        .fetch_one(&state.database).await.unwrap();
+
+    let duplicate = json!({"name":"UNITÀ VIDEO", "category_group":"servizio",
+        "csrf":auth::category_form_token(&admin, 0).unwrap()});
+    assert!(matches!(categories::create(State(state.clone()), admin.clone(),
+        Form(serde_json::from_value(duplicate).unwrap())).await, Err(AppError::Conflict(_))));
+    assert!(create(&state, "Prova", Some(category_metadata(&[cid]))).await.unwrap().status().is_success());
+    assert!(create(&state, "Cestinata", Some(category_metadata(&[cid]))).await.unwrap().status().is_success());
+    sqlx::query("UPDATE pages SET trashed_at=CURRENT_TIMESTAMP WHERE path='Cestinata'")
+        .execute(&state.database).await.unwrap();
+
+    let public = html(categories::index(State(state.clone()), HeaderMap::new()).await.unwrap()).await;
+    assert!(public.contains("Unit%C3%A0%20video"));
+    assert!(public.contains("Comunità"));
+    assert!(!public.contains("Gestione categorie"));
+    let list = html(categories::view(State(state.clone()), Path("UNITÀ VIDEO".into()),
+        HeaderMap::new()).await.unwrap()).await;
+    assert!(list.contains(">Prova</a>"));
+    assert!(!list.contains(">Cestinata</a>"));
+    assert!(list.contains("1 pagina"));
+
+    let page = html(pages::view_page(State(state.clone()), Path("Prova".into()), HeaderMap::new()).await.unwrap()).await;
+    assert!(page.contains("Unit%C3%A0%20video") && page.contains(">Unità video</a>"));
+    let management = html(categories::manage(State(state.clone()), admin.clone()).await.unwrap()).await;
+    assert!(management.contains("Pagine attive") && management.contains("Cestinate") && management.contains("Revisioni"));
+    let form = html(categories::edit_form(State(state.clone()), Path(cid), admin.clone()).await.unwrap()).await;
+    assert!(form.contains("non può essere eliminata"));
+
+    let expected = json!({"expected_name":"Unità video", "expected_group":"guide",
+        "csrf":auth::category_form_token(&admin, cid).unwrap()});
+    assert!(matches!(categories::remove(State(state.clone()), Path(cid), admin.clone(),
+        Form(serde_json::from_value(expected.clone()).unwrap())).await, Err(AppError::Conflict(_))));
+    let mut renamed = expected;
+    renamed["name"] = json!("Unità audio");
+    renamed["category_group"] = json!("servizio");
+    assert_eq!(categories::update(State(state.clone()), Path(cid), admin.clone(),
+        Form(serde_json::from_value(renamed.clone()).unwrap())).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert!(matches!(categories::update(State(state.clone()), Path(cid), admin.clone(),
+        Form(serde_json::from_value(renamed).unwrap())).await, Err(AppError::Conflict(_))));
+    assert_eq!(current_number(&state, 1).await, 1);
+    assert_eq!(category_ids(&historical_metadata(&state, 1, 1).await), vec![cid]);
+    assert_eq!(historical_metadata(&state, 1, 1).await.categories()[0].name, "Unità audio");
+    assert!(matches!(categories::view(State(state.clone()), Path("Unità video".into()),
+        HeaderMap::new()).await, Err(AppError::NotFound(_))));
 }

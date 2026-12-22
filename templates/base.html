@@ -6,7 +6,7 @@
     <link rel="icon" type="image/png" sizes="155x155" href="/static/favicon.png">
     <title>{% block title %}DaWiki{% endblock title %}</title>
 
-    <link rel="stylesheet" href="/static/css/wiki.css?v=8">
+    <link rel="stylesheet" href="/static/css/wiki.css?v=9">
     <link rel="stylesheet" href="/static/css/site-header.css">
     <link rel="stylesheet" href="/static/css/custom-tags.css">
     <link rel="stylesheet" href="/static/css/prism.css">
@@ -85,7 +85,7 @@
                     {% endif %}
                     {% if can_edit_page %}
                         <a href="{{ edit_url }}">Modifica</a>
-                    {% elif not authenticated and not page_trashed_at and not show_page_trash and not show_revision and not show_diff and not show_recent_changes %}
+                    {% elif not authenticated and not page_trashed_at and not show_page_trash and not show_revision and not show_diff and not show_recent_changes and not show_category_service %}
                         <a href="/~login">Accedi per modificare</a>
                     {% endif %}
                     {% if page_actions_visible %}
@@ -99,7 +99,9 @@
                         <a href="{{ lifecycle_url }}">{% if page_trashed_at %}Ripristina pagina dal cestino{% else %}Cestina pagina{% endif %}</a>
                         {% if delete_url %}<a href="{{ delete_url }}">Elimina definitivamente pagina</a>{% endif %}
                     {% endif %}
+                    <a href="/~categorie">Categorie</a>
                     <a href="/~cestino">Cestino delle pagine</a>
+                    {% if can_manage_categories %}<a href="/~gestione-categorie">Gestione categorie</a>{% endif %}
                     {% if can_manage_redirects %}<a href="/~redirect">Gestione redirect</a>{% endif %}
                     {% if can_manage_archive %}<a href="/~archivio-allegati">Archivio allegati</a>{% endif %}
                     {% if authenticated %}<a href="/~nuova">Nuova pagina</a>{% endif %}

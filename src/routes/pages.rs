@@ -16,7 +16,7 @@ use crate::markdown::render_markdown;
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use crate::page_path::{normalize_page_path, normalize_writable_page_path, page_title_from_path};
 use super::redirects;
-use crate::{page_metadata::{self, MetadataInput}, revision_store};
+use crate::{page_categories, page_metadata::{self, MetadataInput}, revision_store};
 
 pub const HOME_PAGE_PATH: &str = "Documentazione";
 
@@ -253,7 +253,7 @@ pub async fn view_revision(
     context.insert("show_revision", &true);
     context.insert("revision", &revision);
     context.insert("page_metadata", &metadata.view());
-    context.insert("page_categories", &metadata.categories());
+    context.insert("page_categories", &page_categories::links(metadata.categories()));
     render_template(&state.tera, "page_view.html", context)
 }
 
@@ -585,7 +585,7 @@ async fn view_page_by_path(
         _ => return Err(AppError::Internal("Stato del contenuto della pagina non valido.".into())),
     };
     if let (Some(metadata), Some(guide)) = (metadata, guide) {
-        context.insert("page_categories", &metadata.categories());
+        context.insert("page_categories", &page_categories::links(metadata.categories()));
         // Historical revisions retain their dedicated snapshot notice.
         if !metadata.versions().is_empty() || metadata.forum_topic_id().is_some() {
             context.insert("guide", &guide);
@@ -858,6 +858,7 @@ pub fn insert_navigation_context(context: &mut Context, user: Option<&crate::rou
     context.insert("authenticated", &user.is_some());
     context.insert("can_manage_redirects", &user.is_some_and(|u| can_edit_protected(u.role)));
     context.insert("can_manage_archive", &user.is_some_and(|u| can_edit_protected(u.role)));
+    context.insert("can_manage_categories", &user.is_some_and(|u| can_edit_protected(u.role)));
     if let Some(user) = user {
         context.insert("current_nickname", &user.nickname);
         context.insert("personal_page_url", &format!("/{}", user.nickname));

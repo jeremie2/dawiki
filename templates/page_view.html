@@ -69,7 +69,7 @@
         <section class="page-categories" aria-label="Categorie della pagina">
             <span class="page-categories-label">Categorie:</span>
             {% for category in page_categories %}
-                <span class="page-category">{{ category.name }}</span>
+                <a class="page-category" href="{{ category.href }}">{{ category.name }}</a>
             {% endfor %}
         </section>
     {% endif %}
