@@ -551,3 +551,16 @@
     }
     .editor-image-attachments { border-bottom-color: #aaa; }
 }
+
+/* Editorial categories: keep the checkbox grid readable at narrow widths. */
+.metadata-category-group + .metadata-category-group {
+    margin-top: 12px;
+}
+.metadata-category-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+    gap: 4px 12px;
+}
+.metadata-category-grid span {
+    overflow-wrap: anywhere;
+}

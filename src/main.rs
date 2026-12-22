@@ -11,6 +11,7 @@ mod html_sanitizer;
 mod markdown;
 mod media_storage;
 mod page_metadata;
+mod page_categories;
 mod page_path;
 mod render_cache;
 mod revision_store;

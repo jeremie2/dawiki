@@ -830,7 +830,7 @@ mod tests {
         let mut tx = db.begin().await.unwrap();
         assert_eq!(edit_locks::consume_for_save(&mut tx, 1, 1, &lease.token, 1, "Owner").await.unwrap(), Some(1));
         let prepared = crate::render_cache::PreparedRender::new("Updated").unwrap();
-        assert!(revision_store::update_snapshot(&mut tx, 1, None, &prepared, None, 1, None).await.unwrap());
+        assert!(revision_store::update_snapshot(&mut tx, 1, None, prepared.markdown(), Some(&prepared), None, 1, None).await.unwrap());
         tx.commit().await.unwrap();
 
         let mut conn = db.acquire().await.unwrap();

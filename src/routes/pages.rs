@@ -253,6 +253,7 @@ pub async fn view_revision(
     context.insert("show_revision", &true);
     context.insert("revision", &revision);
     context.insert("page_metadata", &metadata.view());
+    context.insert("page_categories", &metadata.categories());
     render_template(&state.tera, "page_view.html", context)
 }
 
@@ -344,11 +345,10 @@ pub async fn restore_revision(
              WHERE page_id = ? AND revision_number = ?",
         ).bind(id).bind(number).fetch_one(&mut *tx).await?;
         let metadata = page_metadata::load_revision(&mut *tx, revision_id).await?;
-        // The authorized historical snapshot was read under the write guard.
-        // Prepare from that exact source, avoiding a second (unguarded) read.
-        let prepared = PreparedRender::new(&markdown)?;
+        // The authorized historical source was read under the write guard.
+        // A metadata-only restoration can reuse the existing valid cache.
         revision_store::update_snapshot(
-            &mut tx, id, Some(&title), &prepared, Some(&metadata), user.id, Some(comment),
+            &mut tx, id, Some(&title), &markdown, None, Some(&metadata), user.id, Some(comment),
         ).await?;
     } else {
         let row = sqlx::query_as::<_, (i64, i64, bool)>(
@@ -471,6 +471,14 @@ pub async fn view_diff(
     context.insert("new_metadata", &new_metadata.view());
     context.insert("versions_changed", &(old_metadata.versions() != new_metadata.versions()));
     context.insert("forum_changed", &(old_metadata.forum_topic_id() != new_metadata.forum_topic_id()));
+    let added_categories: Vec<_> = new_metadata.categories().iter()
+        .filter(|c| !old_metadata.categories().iter().any(|old| old.id == c.id))
+        .map(|c| c.name.as_str()).collect();
+    let removed_categories: Vec<_> = old_metadata.categories().iter()
+        .filter(|c| !new_metadata.categories().iter().any(|new| new.id == c.id))
+        .map(|c| c.name.as_str()).collect();
+    context.insert("categories_added", &added_categories);
+    context.insert("categories_removed", &removed_categories);
     render_template(&state.tera, "page_diff.html", context)
 }
 
@@ -577,6 +585,7 @@ async fn view_page_by_path(
         _ => return Err(AppError::Internal("Stato del contenuto della pagina non valido.".into())),
     };
     if let (Some(metadata), Some(guide)) = (metadata, guide) {
+        context.insert("page_categories", &metadata.categories());
         // Historical revisions retain their dedicated snapshot notice.
         if !metadata.versions().is_empty() || metadata.forum_topic_id().is_some() {
             context.insert("guide", &guide);
@@ -668,7 +677,7 @@ pub async fn create_page(
         Ok(result) => {
             let page_id = result.last_insert_rowid();
             if let Some(input) = payload.metadata.as_ref() {
-                let metadata = input.validate(&mut *tx).await?;
+                let metadata = input.validate(&mut *tx, None).await?;
                 page_metadata::replace_current(&mut tx, page_id, &metadata).await?;
             }
             prepared.sync_attachment_references(&mut tx, page_id).await?;

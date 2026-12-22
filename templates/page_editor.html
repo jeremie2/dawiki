@@ -11,13 +11,13 @@
 {% block breadcrumb_area %}{% endblock breadcrumb_area %}
 
 {% block head %}
-    <link rel="stylesheet" href="/static/css/editor.css">
+    <link rel="stylesheet" href="/static/css/editor.css?v=2">
 
     <script src="/static/js/marked.umd.js"></script>
     <script src="/static/js/purify.min.js"></script>
     <script src="/static/js/prism.js"></script>
     <script src="/static/js/custom_tags.js"></script>
-    <script src="/static/js/editor_metadata.js" defer></script>
+    <script src="/static/js/editor_metadata.js?v=2" defer></script>
     <script src="/static/js/edit_lock.js?v=2" defer></script>
     <script src="/static/js/editor_n_buttons.js?v=2" defer></script>
     <script src="/static/js/attachment_confirmation.js" defer></script>
@@ -220,6 +220,23 @@
                placeholder="Esempio: https://forum.ubuntu-it.org/viewtopic.php?t=528977"
                autocomplete="off" spellcheck="false"{% if mode == "edit" %} readonly{% endif %}>
     </div>
+    <fieldset class="metadata-release-field metadata-categories">
+        <legend>Categorie</legend>
+        {% for group in editor_metadata.category_groups %}
+        <div class="metadata-category-group">
+            <p class="metadata-group-label">{{ group.label }}</p>
+            <div class="metadata-category-grid">
+                {% for category in group.options %}
+                <label class="metadata-release-option">
+                    <input type="checkbox" name="category_ids" value="{{ category.id }}"{% if category.checked %} checked{% endif %}{% if mode == "edit" %} disabled{% endif %}>
+                    <span>{{ category.name }}</span>
+                </label>
+                {% endfor %}
+            </div>
+        </div>
+        {% endfor %}
+        <p id="metadata-category-summary" class="metadata-selection-summary" role="status">Si consiglia di assegnare almeno una categoria alla pagina.</p>
+    </fieldset>
 </section>
 
 <div class="editor-actions">
