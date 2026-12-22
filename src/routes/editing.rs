@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{app_state::AppState, edit_locks, error::AppError, page_path::{normalize_page_path, page_title_from_path},
     page_metadata::{self, EditorMetadata, MetadataInput}, revision_store};
-use crate::render_cache::PreparedRender;
+use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use super::{
     auth::{current_user, edit_form_token},
     pages::{
@@ -219,8 +219,14 @@ pub async fn update_page(
     let title = payload.custom_title.as_deref()
         .map(|value| normalize_custom_title(value, &path))
         .transpose()?;
-    // CPU work before the write transaction; the lease is still checked below.
-    let prepared = PreparedRender::new(&payload.markdown)?;
+    // Avoid rendering edits to metadata alone when the complete cache is current.
+    // The preflight is advisory: update_snapshot rechecks under the write guard.
+    let reuse_cache: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pages WHERE id = ? AND markdown = ?
+          AND render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL)",
+    ).bind(payload.page_id).bind(&payload.markdown).bind(RENDER_VERSION)
+        .fetch_one(&state.database).await?;
+    let prepared = if reuse_cache { None } else { Some(PreparedRender::new(&payload.markdown)?) };
     let mut tx = state.database.begin().await?;
 
     // This DELETE is the first write. SQLite serializes competing writers.
@@ -233,11 +239,11 @@ pub async fn update_page(
     // Validate after the guarded first write. On error the transaction rolls
     // back, including consumption of the lock.
     let metadata = match payload.metadata.as_ref() {
-        Some(input) => Some(input.validate(&mut *tx).await?),
+        Some(input) => Some(input.validate(&mut *tx, Some(page_id)).await?),
         None => None,
     };
     revision_store::update_snapshot(
-        &mut tx, page_id, title.as_deref(), &prepared, metadata.as_ref(), user.id, comment,
+        &mut tx, page_id, title.as_deref(), &payload.markdown, prepared.as_ref(), metadata.as_ref(), user.id, comment,
     ).await?;
     tx.commit().await?;
     Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())

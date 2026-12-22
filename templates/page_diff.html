@@ -12,7 +12,7 @@
         <p><a href="{{ history_url }}">Revisioni</a> · <a href="{{ page_url }}">Visualizza pagina</a></p>
         {% if old_title != new_title %}<p>Titolo: {{ old_title }} → {{ new_title }}</p>{% endif %}
     </div>
-    {% if versions_changed or forum_changed %}
+    {% if versions_changed or forum_changed or categories_added or categories_removed %}
     <section aria-label="Differenze nei metadati">
         <h2>Metadati della guida</h2>
         {% if versions_changed %}
@@ -20,6 +20,12 @@
         {% endif %}
         {% if forum_changed %}
         <p><strong>Discussione forum:</strong> {% if old_metadata.forum_url %}<a href="{{ old_metadata.forum_url }}">{{ old_metadata.forum_url }}</a>{% else %}Non indicata{% endif %} → {% if new_metadata.forum_url %}<a href="{{ new_metadata.forum_url }}">{{ new_metadata.forum_url }}</a>{% else %}Non indicata{% endif %}</p>
+        {% endif %}
+        {% if categories_added or categories_removed %}
+        <div>
+            {% if categories_added %}<p><strong>Categorie aggiunte:</strong> {{ categories_added | join(sep=", ") }}</p>{% endif %}
+            {% if categories_removed %}<p><strong>Categorie rimosse:</strong> {{ categories_removed | join(sep=", ") }}</p>{% endif %}
+        </div>
         {% endif %}
     </section>
     {% endif %}

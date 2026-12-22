@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Categoria: {{ category.name }} - DaWiki{% endblock title %}
+{% block page_title %}Categoria: {{ category.name }}{% endblock page_title %}
+{% block breadcrumb %}<a href="/~categorie">Categorie</a> / {{ category.name }}{% endblock breadcrumb %}
+{% block content %}
+<article class="wiki-content category-service">
+    {% if pages %}
+    <p>{{ pages | length }} {% if pages | length == 1 %}pagina{% else %}pagine{% endif %}</p>
+    <ul class="category-page-list">
+        {% for page in pages %}
+        <li><a href="{{ page.href }}">{{ page.path }}</a>{% if page.custom_title %} — {{ page.custom_title }}{% endif %}</li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p>Nessuna pagina associata a questa categoria.</p>
+    {% endif %}
+    {% if can_manage_categories %}
+    <p class="category-service-link"><a href="/~gestione-categorie/{{ category.id }}">Gestisci categoria</a></p>
+    {% endif %}
+</article>
+{% endblock content %}

@@ -328,6 +328,10 @@ button {
   );
 }
 
+.area a {
+    font-size: 18px;
+}
+
 /* ################################### */
 /* ############ LIGHT MODE ########### */
 /* ################################### */
@@ -751,5 +755,152 @@ button {
         color: #721c24;
         border-color: #cb7a7a;
         background: #fce1e1;
+    }
+}
+
+/* Editorial categories, outside the rendered Markdown. */
+.page-categories {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 12px;
+    font-size: 16px;
+}
+.page-categories-label {
+    font-weight: 600;
+    margin-right: 4px;
+}
+.page-category {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    padding: 5px 10px;
+    border-radius: 6px;
+    background-color: var(--panel-background);
+    color: var(--panel-text);
+}
+
+/* Category browse and management pages. Keep the existing theme palette. */
+.page-categories a.page-category {
+    color: var(--panel-text);
+    text-decoration: none;
+}
+.page-categories a.page-category:hover,
+.page-categories a.page-category:focus-visible {
+    color: var(--panel-link);
+    text-decoration: underline;
+}
+.category-service {
+    padding-bottom: 20px;
+}
+.category-index-group h2 {
+    margin: 12px 0;
+}
+.wiki-content .category-index-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+    gap: 8px 18px;
+    list-style: none;
+    padding-left: 0;
+}
+.category-index-list li, .category-page-list li {
+    overflow-wrap: anywhere;
+}
+.category-count {
+    font-size: 0.9em;
+}
+.category-service-link {
+    margin-top: 20px;
+}
+.category-management-panel select {
+    width: 100%;
+    padding: 10px;
+    border: 1px solid #777;
+    border-radius: 6px;
+    background: #151515;
+    color: #e1e1e1;
+    font: inherit;
+    color-scheme: dark;
+}
+.category-management-panel h2 {
+    margin-top: 0;
+}
+.category-management-table td:nth-child(3),
+.category-management-table td:nth-child(4),
+.category-management-table td:nth-child(5) {
+    text-align: right;
+}
+@media (prefers-color-scheme: light) {
+    .category-management-panel select {
+        background: #fcfcfc;
+        color: #333;
+        border-color: #888;
+        color-scheme: light;
+    }
+}
+
+/* Search: native form controls, shared colors and a responsive result list. */
+.wiki-search-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+    align-items: end;
+    gap: 12px;
+}
+.wiki-search-query {
+    grid-column: 1 / -1;
+}
+.wiki-search-field {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+.wiki-search-field label {
+    font-weight: 600;
+}
+.wiki-search-field input,
+.wiki-search-field select {
+    width: 100%;
+    min-width: 0;
+    padding: 9px 10px;
+    border: 1px solid #777;
+    border-radius: 6px;
+    background: #151515;
+    color: #e1e1e1;
+    color-scheme: dark;
+    font: inherit;
+}
+.wiki-search-actions,
+.wiki-search-pagination {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.wiki-search-actions button {
+    background: var(--panel-background);
+    color: var(--panel-text);
+    margin: 0;
+    font: inherit;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.wiki-search-results,
+.wiki-search-hint {
+    margin-top: 20px;
+}
+.wiki-search-results {
+    padding-top: 16px;
+    border-top: 1px solid #777;
+}
+.wiki-search-pagination {
+    margin-top: 16px;
+}
+@media (prefers-color-scheme: light) {
+    .wiki-search-field input,
+    .wiki-search-field select {
+        background: #fcfcfc;
+        color: #333;
+        border-color: #888;
+        color-scheme: light;
     }
 }

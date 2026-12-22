@@ -3,6 +3,8 @@
 const guideMetadata = (() => {
     const panel = document.getElementById("guide-metadata");
     const versions = Array.from(panel.querySelectorAll("input[data-release-support]"));
+    const categories = Array.from(panel.querySelectorAll('input[name="category_ids"]'));
+    const categorySummary = document.getElementById("metadata-category-summary");
     const forum = document.getElementById("metadata-forum-url");
     const previousCount = document.getElementById("metadata-previous-count");
     const summary = document.getElementById("metadata-selection-summary");
@@ -10,7 +12,8 @@ const guideMetadata = (() => {
     function read() {
         return {
             versions: versions.filter(option => option.checked).map(option => option.value),
-            forum_url: forum.value
+            forum_url: forum.value,
+            category_ids: categories.filter(option => option.checked).map(option => Number(option.value))
         };
     }
 
@@ -33,8 +36,17 @@ const guideMetadata = (() => {
         }
     }
 
+    function refreshCategorySummary() {
+        const count = categories.filter(option => option.checked).length;
+        categorySummary.textContent = count
+            ? `(${count} ${count === 1 ? "selezionata" : "selezionate"})`
+            : "(0 selezionate · si consiglia almeno una categoria)";
+    }
+
     versions.forEach(option => option.addEventListener("change", refreshSummary));
+    categories.forEach(option => option.addEventListener("change", refreshCategorySummary));
     refreshSummary();
+    refreshCategorySummary();
 
     return {
         read,
@@ -43,6 +55,7 @@ const guideMetadata = (() => {
         },
         setEditable(editable) {
             versions.forEach(option => option.disabled = !editable);
+            categories.forEach(option => option.disabled = !editable);
             // Keep the URL selectable and copyable even after a lease expires.
             forum.readOnly = !editable;
         },

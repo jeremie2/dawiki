@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Modifica categoria: {{ category.name }} - DaWiki{% endblock title %}
+{% block page_title %}Modifica categoria: {{ category.name }}{% endblock page_title %}
+{% block breadcrumb %}<a href="/~categorie">Categorie</a> / <a href="/~gestione-categorie">Gestione</a> / {{ category.name }}{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel page-management-panel category-management-panel">
+    <h2>Nome e gruppo</h2>
+    <form method="post" action="/~gestione-categorie/{{ category.id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="expected_name" value="{{ category.name }}">
+        <input type="hidden" name="expected_group" value="{{ category.category_group }}">
+        <label for="category-name">Nome</label>
+        <input id="category-name" name="name" required maxlength="100" value="{{ category.name }}">
+        <label for="category-group">Gruppo</label>
+        <select id="category-group" name="category_group" required>
+            {% for group in category_groups %}<option value="{{ group.key }}"{% if group.key == category.category_group %} selected{% endif %}>{{ group.label }}</option>{% endfor %}
+        </select>
+        <p>La rinomina cambia l'indirizzo della categoria, ma conserva tutte le associazioni, anche quelle storiche.</p>
+        <div class="restore-actions">
+            <a href="{{ category.href }}">Visualizza categoria</a>
+            <a href="/~gestione-categorie">Annulla</a>
+            <button type="submit" class="diff-submit">Salva</button>
+        </div>
+    </form>
+</section>
+<section class="revision-notice restore-panel page-management-panel category-management-panel">
+    <h2>Eliminazione</h2>
+    <p>Pagine attive: {{ category.active_count }} · Cestinate: {{ category.trash_count }} · Revisioni: {{ category.revision_count }}</p>
+    {% if category.can_delete %}
+    <p>La categoria non è associata ad alcuna pagina o revisione. Può essere eliminata definitivamente.</p>
+    <form method="post" action="/~gestione-categorie/{{ category.id }}/elimina">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="expected_name" value="{{ category.name }}">
+        <input type="hidden" name="expected_group" value="{{ category.category_group }}">
+        <div class="restore-actions">
+            <button type="submit" class="diff-submit attachment-danger">Elimina categoria</button>
+        </div>
+    </form>
+    {% else %}
+    <p>La categoria non può essere eliminata perché è ancora presente in pagine o revisioni storiche.</p>
+    {% endif %}
+</section>
+{% endblock content %}

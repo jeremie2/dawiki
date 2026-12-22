@@ -185,6 +185,23 @@ pub fn redirects_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("page-redirects:{token}")))
 }
 
+/// Catalog-management token scoped to the session and identity (zero for create).
+pub fn category_form_token(headers: &HeaderMap, id: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("category-catalog:{id}:{token}")))
+}
+
+/// Check the same live session and current privileged role again under the write guard.
+pub(super) async fn category_staff_session(
+    connection: &mut sqlx::SqliteConnection, headers: &HeaderMap, actor: i64,
+) -> Result<bool, sqlx::Error> {
+    let Some(token) = session_token(headers) else { return Ok(false); };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users u JOIN user_sessions s ON s.user_id=u.id
+         WHERE u.id=? AND s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP
+         AND u.role IN ('staff','admin'))",
+    ).bind(actor).bind(token_hash(token)).fetch_one(connection).await
+}
+
 /// Upload tokens are scoped to both the session and the page identity.
 pub fn attachment_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("attachments:{page_id}:{token}")))

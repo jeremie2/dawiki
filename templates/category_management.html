@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Gestione categorie - DaWiki{% endblock title %}
+{% block page_title %}Gestione categorie{% endblock page_title %}
+{% block breadcrumb %}<a href="/~categorie">Categorie</a> / Gestione{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel page-management-panel category-management-panel">
+    <h2>Crea una categoria</h2>
+    <form method="post" action="/~gestione-categorie">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="category-name">Nome</label>
+        <input id="category-name" name="name" required maxlength="100" placeholder="Es. AmbienteGrafico">
+        <label for="category-group">Gruppo</label>
+        <select id="category-group" name="category_group" required>
+            {% for group in category_groups %}<option value="{{ group.key }}">{{ group.label }}</option>{% endfor %}
+        </select>
+        <div class="restore-actions">
+            <button type="submit" class="diff-submit">Crea categoria</button>
+        </div>
+    </form>
+</section>
+<article class="wiki-content revision-list-page category-service">
+    <h2>Categorie esistenti</h2>
+    {% if has_categories %}
+    <div class="recent-changes-table">
+        <table class="category-management-table">
+            <thead>
+                <tr><th>Nome</th><th>Gruppo</th><th>Pagine attive</th><th>Cestinate</th><th>Revisioni</th><th>Azioni</th></tr>
+            </thead>
+            <tbody>
+            {% for group in category_groups %}
+            {% for category in group.categories %}
+                <tr>
+                    <td><a href="{{ category.href }}">{{ category.name }}</a></td>
+                    <td>{{ group.label }}</td>
+                    <td>{{ category.active_count }}</td>
+                    <td>{{ category.trash_count }}</td>
+                    <td>{{ category.revision_count }}</td>
+                    <td><a href="/~gestione-categorie/{{ category.id }}">Modifica</a></td>
+                </tr>
+            {% endfor %}
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p>Nessuna categoria presente.</p>{% endif %}
+</article>
+{% endblock content %}

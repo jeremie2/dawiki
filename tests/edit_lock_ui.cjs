@@ -16,7 +16,7 @@ function harness(mode = "edit") {
             parentElement: { classList: { toggle: (c,v) => classes.set(c,v) } },
             addEventListener: (name, fn) => handlers[name] = fn, textContent: "" };
     }
-    for (const id of ["page-editor-form","edit-lock-status","edit-lock-countdown","btn-edit-lock-retry","btn-save","btn-cancel","markdown-input","revision-comment","page-custom-title","guide-metadata","metadata-forum-url","metadata-previous-count","metadata-selection-summary"])
+    for (const id of ["page-editor-form","edit-lock-status","edit-lock-countdown","btn-edit-lock-retry","btn-save","btn-cancel","markdown-input","revision-comment","page-custom-title","guide-metadata","metadata-forum-url","metadata-previous-count","metadata-selection-summary","metadata-category-summary"])
         elements.set(id,element(id));
     const form=elements.get("page-editor-form");
     const standard=Object.assign(element("standard"), { value:"24.04", checked:false, dataset:{releaseSupport:"standard"}, disabled:mode==="edit" });
@@ -25,7 +25,8 @@ function harness(mode = "edit") {
     forum.value="https://forum.ubuntu-it.org/viewtopic.php?t=1";
     forum.readOnly=mode==="edit";
     forum.reportValidity=()=>true;
-    elements.get("guide-metadata").querySelectorAll=()=>[standard,previous];
+    const category=Object.assign(element("category"), {value:"6",checked:false,disabled:mode==="edit"});
+    elements.get("guide-metadata").querySelectorAll=selector=>selector.includes("category_ids")?[category]:[standard,previous];
     const btns=[element("bold")];
     form.querySelectorAll=()=>btns;
     form.dataset={mode,pageId:"1",baseRevision:"7",csrf:"csrf"};
@@ -43,13 +44,14 @@ function harness(mode = "edit") {
         requests[index].resolve({ok:status>=200&&status<300,status,headers:{get:()=>status===204?null:typeof data==="string"?"text/plain":"application/json"},json:async()=>data,text:async()=>data});
         await new Promise(resolve=>setImmediate(resolve));
     }
-    return {requests,get,form,advance,beat,reply,document,classes,standard,previous,forum,metadata:vm.runInContext("guideMetadata",ctx),lease:vm.runInContext("editLease",ctx)};
+    return {requests,get,form,advance,beat,reply,document,classes,standard,previous,category,forum,metadata:vm.runInContext("guideMetadata",ctx),lease:vm.runInContext("editLease",ctx)};
 }
 (async()=>{
     const h=harness();
     assert.equal(h.requests[0].url,"/~blocco/acquisisci");
     assert.equal(h.get("btn-save").disabled,true);
     assert.equal(h.standard.disabled,true);
+    assert.equal(h.category.disabled,true);
     assert.equal(h.forum.readOnly,true);
     assert.equal(h.get("page-custom-title").readOnly,true);
     await h.reply(0,200,{token:"first",base_revision:7,duration_seconds:300});
@@ -57,11 +59,13 @@ function harness(mode = "edit") {
     assert.equal(h.get("markdown-input").readOnly,false);
     assert.equal(h.get("page-custom-title").readOnly,false);
     assert.equal(h.standard.disabled,false);
+    assert.equal(h.category.disabled,false);
     assert.equal(h.forum.readOnly,false);
     assert.equal(h.metadata.hasChanges(),false);
     assert.equal(h.get("metadata-previous-count").textContent,"(1 selezionata)");
     h.advance(30000);h.beat();assert.equal(h.requests.length,1,"idle does not renew");
     h.standard.checked=true;h.standard.handlers.change();
+    h.category.checked=true;h.category.handlers.change();
     h.forum.value="https://forum.ubuntu-it.org/viewtopic.php?t=2";
     assert.equal(h.metadata.hasChanges(),true);
     assert.match(h.get("metadata-selection-summary").textContent,/Include versioni precedenti/);
@@ -81,6 +85,8 @@ function harness(mode = "edit") {
     assert.equal(h.get("markdown-input").value,"Bozza non salvata");
     assert.equal(h.standard.disabled,true);
     assert.equal(h.forum.readOnly,true);
+    assert.equal(h.category.checked,true);
+    assert.equal(h.category.disabled,true);
     assert.equal(h.standard.checked,true);
     assert.equal(h.previous.checked,true);
     assert.match(h.forum.value,/t=2$/);
@@ -91,6 +97,8 @@ function harness(mode = "edit") {
     assert.equal(h.get("markdown-input").value,"Bozza non salvata");
     h.get("btn-edit-lock-retry").handlers.click();await h.reply(3,200,{token:"second",base_revision:7,duration_seconds:300});
     assert.equal(h.get("markdown-input").value,"Bozza non salvata");
+    assert.equal(h.category.checked,true);
+    assert.equal(h.category.disabled,false);
     assert.equal(h.standard.checked,true);
     assert.equal(h.previous.checked,true);
     assert.equal(h.standard.disabled,false);
@@ -101,6 +109,7 @@ function harness(mode = "edit") {
     assert.equal(h.get("page-custom-title").readOnly,true);
     assert.equal(h.standard.disabled,true);
     assert.equal(h.forum.readOnly,true);
+    assert.equal(h.category.disabled,true);
     assert.equal(h.lease.credentials().token,"second");
     h.form.handlers.input();h.beat();assert.equal(h.requests.length,4);
     h.lease.finishSave(false);assert.equal(h.get("page-custom-title").readOnly,false);assert.equal(h.get("page-custom-title").value,"Titolo non salvato");assert.equal(h.get("btn-save").disabled,false);assert.equal(h.standard.disabled,false);assert.equal(h.forum.value,"https://forum.ubuntu-it.org/viewtopic.php?t=2");

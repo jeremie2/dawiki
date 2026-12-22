@@ -844,3 +844,220 @@ async fn pregenerated_home_accepts_empty_cached_strings() {
     assert!(!body.contains("desktop-only-toc"));
     assert_eq!(cached_render(&state, 1).await, before);
 }
+
+fn category_metadata(ids: &[i64]) -> Value {
+    json!({"versions": ["24.04"], "forum_url": "", "category_ids": ids})
+}
+
+fn category_ids(metadata: &page_metadata::PageMetadata) -> Vec<i64> {
+    metadata.categories().iter().map(|category| category.id).collect()
+}
+
+#[tokio::test]
+async fn category_memberships_are_optional_validated_and_revisioned() {
+    let state = fixture().await;
+    let hardware: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='Hardware'")
+        .fetch_one(&state.database).await.unwrap();
+    let review: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='DaRevisionare'")
+        .fetch_one(&state.database).await.unwrap();
+    let wiki_doc: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='WikiDoc'")
+        .fetch_one(&state.database).await.unwrap();
+
+    // Invalid IDs must roll back creation entirely.
+    assert!(matches!(create(&state, "Prova", Some(category_metadata(&[0]))).await,
+        Err(AppError::InvalidMetadata(_))));
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pages")
+        .fetch_one(&state.database).await.unwrap(), 0);
+
+    let form = html(pages::show_create_form(State(state.clone()), headers(1)).await.unwrap()).await;
+    assert_eq!(form.matches(r#"name="category_ids""#).count(), 29);
+    assert!(form.contains("Comunità") && form.contains("Accessibilità"));
+    assert!(!form.lines().any(|line| line.contains(r#"name="category_ids""#) && line.contains(" checked")));
+
+    // A standard authorized user can assign existing categories, but cannot create
+    // them implicitly. Duplicates are normalized to a set in ID order.
+    assert!(create(&state, "Prova", Some(category_metadata(&[review, hardware, hardware])))
+        .await.unwrap().status().is_success());
+    let first = current_metadata(&state, 1).await;
+    assert_eq!(category_ids(&first), vec![hardware, review]);
+    assert_eq!(historical_metadata(&state, 1, 1).await, first);
+
+    let form = html(editing::show_edit_form(
+        State(state.clone()), Path("Prova".into()), headers(1),
+    ).await.unwrap()).await;
+    for id in [hardware, review] {
+        let line = form.lines().find(|line| line.contains(r#"name="category_ids""#)
+            && line.contains(format!(r#"value="{id}""#).as_str())).unwrap();
+        assert!(line.contains(" checked") && line.contains(" disabled"));
+    }
+
+    // A metadata-only edit with a valid cache must not touch the renderer bundle.
+    let cache = cached_render(&state, 1).await;
+    sqlx::query("CREATE TRIGGER protect_cache BEFORE UPDATE OF html,toc_html,render_version ON pages
+        BEGIN SELECT RAISE(ABORT, 'metadata edit must reuse cache'); END")
+        .execute(&state.database).await.unwrap();
+    let token = lease(&state, 1, 1, 1).await;
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo invariato",
+        Some(category_metadata(&[999_999]))).await, Err(AppError::InvalidMetadata(_))));
+    // Failed validation leaves the lease and original revision available.
+    assert_eq!(current_number(&state, 1).await, 1);
+    assert_eq!(current_metadata(&state, 1).await, first);
+    assert!(save(&state, 1, 1, 1, &token, "Testo invariato",
+        Some(category_metadata(&[wiki_doc, review]))).await.unwrap().status().is_success());
+    assert_eq!(current_number(&state, 1).await, 2);
+    assert_eq!(cached_render(&state, 1).await, cache);
+    assert_eq!(category_ids(&historical_metadata(&state, 1, 2).await), vec![review, wiki_doc]);
+    assert_eq!(historical_metadata(&state, 1, 1).await, first);
+
+    let body = html(pages::view_page(
+        State(state.clone()), Path("Prova".into()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(body.contains("page-category") && body.contains("WikiDoc") && body.contains("DaRevisionare"));
+    assert!(!body.contains(">Hardware</a>"));
+    let old_body = html(pages::view_revision(
+        State(state.clone()), Path((1, "Prova".into())), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(old_body.contains(">Hardware</a>") && !old_body.contains(">WikiDoc</a>"));
+    let diff = html(pages::view_diff(
+        State(state.clone()), Path("Prova".into()),
+        Query(serde_json::from_value(json!({"old":1,"new":2})).unwrap()), HeaderMap::new(),
+    ).await.unwrap()).await;
+    assert!(diff.contains("Categorie aggiunte:</strong> WikiDoc"));
+    assert!(diff.contains("Categorie rimosse:</strong> Hardware"));
+    assert!(diff.contains("Nessuna differenza nel sorgente Markdown"));
+
+    // Reordering and duplicate IDs, with other metadata unchanged, is a no-op.
+    let token = lease(&state, 1, 1, 2).await;
+    assert!(save(&state, 1, 1, 2, &token, "Testo invariato",
+        Some(category_metadata(&[review, wiki_doc, review]))).await.unwrap().status().is_success());
+    assert_eq!(current_number(&state, 1).await, 2);
+
+    // Restoration of the original set is itself a metadata-only revision.
+    assert_eq!(restore(&state, 1, 1, 2, 1).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(current_number(&state, 1).await, 3);
+    assert_eq!(current_metadata(&state, 1).await, first);
+    assert_eq!(historical_metadata(&state, 1, 3).await, first);
+    assert_eq!(cached_render(&state, 1).await, cache);
+
+    // An older metadata payload may change releases, but omission of category_ids
+    // must preserve the category associations. A missing metadata object also does.
+    let token = lease(&state, 1, 1, 3).await;
+    assert!(save(&state, 1, 1, 3, &token, "Testo invariato",
+        Some(metadata(&["22.04"], ""))).await.unwrap().status().is_success());
+    assert_eq!(category_ids(&historical_metadata(&state, 1, 4).await), vec![hardware, review]);
+    sqlx::query("DROP TRIGGER protect_cache").execute(&state.database).await.unwrap();
+    let token = lease(&state, 1, 1, 4).await;
+    assert!(save(&state, 1, 1, 4, &token, "Nuovo testo", None).await.unwrap().status().is_success());
+    assert_eq!(category_ids(&historical_metadata(&state, 1, 5).await), vec![hardware, review]);
+
+    // Explicit [] clears memberships, not the catalog or previous snapshots.
+    let token = lease(&state, 1, 1, 5).await;
+    assert!(save(&state, 1, 1, 5, &token, "Nuovo testo",
+        Some(category_metadata(&[]))).await.unwrap().status().is_success());
+    assert!(current_metadata(&state, 1).await.categories().is_empty());
+    assert!(historical_metadata(&state, 1, 6).await.categories().is_empty());
+    assert_eq!(historical_metadata(&state, 1, 1).await, first);
+}
+
+#[tokio::test]
+async fn non_editor_revisions_snapshot_categories_and_snapshot_failure_rolls_back() {
+    let state = fixture().await;
+    let hardware: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='Hardware'")
+        .fetch_one(&state.database).await.unwrap();
+    let review: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='DaRevisionare'")
+        .fetch_one(&state.database).await.unwrap();
+    assert!(create(&state, "Prova", Some(category_metadata(&[hardware])))
+        .await.unwrap().status().is_success());
+    sqlx::query("CREATE TRIGGER fail_categories BEFORE INSERT ON page_revision_categories
+        BEGIN SELECT RAISE(ABORT, 'category snapshot failure'); END")
+        .execute(&state.database).await.unwrap();
+    let token = lease(&state, 1, 1, 1).await;
+    assert!(matches!(save(&state, 1, 1, 1, &token, "Testo alterato",
+        Some(category_metadata(&[review]))).await, Err(AppError::Internal(_))));
+    assert_eq!(current_number(&state, 1).await, 1);
+    assert_eq!(category_ids(&current_metadata(&state, 1).await), vec![hardware]);
+    assert_current_render(&state, 1).await;
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT markdown FROM pages WHERE id=1")
+        .fetch_one(&state.database).await.unwrap(), "Testo invariato");
+    sqlx::query("DROP TRIGGER fail_categories").execute(&state.database).await.unwrap();
+    // Exactly the same token still works after rollback.
+    assert!(save(&state, 1, 1, 1, &token, "Testo invariato",
+        Some(category_metadata(&[review]))).await.unwrap().status().is_success());
+
+    let mut tx = state.database.begin().await.unwrap();
+    crate::revision_store::record_attachment_change(&mut tx, 1, 1, "Allegato").await.unwrap();
+    sqlx::query("UPDATE pages SET path='ProvaRinominata' WHERE id=1").execute(&mut *tx).await.unwrap();
+    crate::revision_store::record_page_rename(&mut tx, 1, 2, "Prova", "ProvaRinominata").await.unwrap();
+    sqlx::query("UPDATE pages SET trashed_at=CURRENT_TIMESTAMP WHERE id=1").execute(&mut *tx).await.unwrap();
+    crate::revision_store::record_page_lifecycle_change(&mut tx, 1, 2, true, None).await.unwrap();
+    sqlx::query("UPDATE pages SET trashed_at=NULL WHERE id=1").execute(&mut *tx).await.unwrap();
+    crate::revision_store::record_page_lifecycle_change(&mut tx, 1, 2, false, None).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(current_number(&state, 1).await, 6);
+    for number in 2..=6 {
+        assert_eq!(category_ids(&historical_metadata(&state, 1, number).await), vec![review]);
+    }
+    assert_eq!(category_ids(&historical_metadata(&state, 1, 1).await), vec![hardware]);
+}
+
+#[tokio::test]
+async fn category_catalog_public_views_and_privileged_mutations() {
+    use super::categories;
+    let state = fixture().await;
+    let admin = headers(2);
+    let standard = headers(1);
+    let csrf = auth::category_form_token(&admin, 0).unwrap();
+    let create_values = json!({"name":"Unità video", "category_group":"guide", "csrf":csrf});
+
+    assert_eq!(categories::manage(State(state.clone()), HeaderMap::new()).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(categories::manage(State(state.clone()), standard.clone()).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(categories::create(State(state.clone()), standard.clone(),
+        Form(serde_json::from_value(create_values.clone()).unwrap())).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(categories::create(State(state.clone()), admin.clone(),
+        Form(serde_json::from_value(create_values).unwrap())).await.unwrap().status(), StatusCode::SEE_OTHER);
+    let cid: i64 = sqlx::query_scalar("SELECT id FROM categories WHERE name='Unità video'")
+        .fetch_one(&state.database).await.unwrap();
+
+    let duplicate = json!({"name":"UNITÀ VIDEO", "category_group":"servizio",
+        "csrf":auth::category_form_token(&admin, 0).unwrap()});
+    assert!(matches!(categories::create(State(state.clone()), admin.clone(),
+        Form(serde_json::from_value(duplicate).unwrap())).await, Err(AppError::Conflict(_))));
+    assert!(create(&state, "Prova", Some(category_metadata(&[cid]))).await.unwrap().status().is_success());
+    assert!(create(&state, "Cestinata", Some(category_metadata(&[cid]))).await.unwrap().status().is_success());
+    sqlx::query("UPDATE pages SET trashed_at=CURRENT_TIMESTAMP WHERE path='Cestinata'")
+        .execute(&state.database).await.unwrap();
+
+    let public = html(categories::index(State(state.clone()), HeaderMap::new()).await.unwrap()).await;
+    assert!(public.contains("Unit%C3%A0%20video"));
+    assert!(public.contains("Comunità"));
+    assert!(!public.contains("Gestione categorie"));
+    let list = html(categories::view(State(state.clone()), Path("UNITÀ VIDEO".into()),
+        HeaderMap::new()).await.unwrap()).await;
+    assert!(list.contains(">Prova</a>"));
+    assert!(!list.contains(">Cestinata</a>"));
+    assert!(list.contains("1 pagina"));
+
+    let page = html(pages::view_page(State(state.clone()), Path("Prova".into()), HeaderMap::new()).await.unwrap()).await;
+    assert!(page.contains("Unit%C3%A0%20video") && page.contains(">Unità video</a>"));
+    let management = html(categories::manage(State(state.clone()), admin.clone()).await.unwrap()).await;
+    assert!(management.contains("Pagine attive") && management.contains("Cestinate") && management.contains("Revisioni"));
+    let form = html(categories::edit_form(State(state.clone()), Path(cid), admin.clone()).await.unwrap()).await;
+    assert!(form.contains("non può essere eliminata"));
+
+    let expected = json!({"expected_name":"Unità video", "expected_group":"guide",
+        "csrf":auth::category_form_token(&admin, cid).unwrap()});
+    assert!(matches!(categories::remove(State(state.clone()), Path(cid), admin.clone(),
+        Form(serde_json::from_value(expected.clone()).unwrap())).await, Err(AppError::Conflict(_))));
+    let mut renamed = expected;
+    renamed["name"] = json!("Unità audio");
+    renamed["category_group"] = json!("servizio");
+    assert_eq!(categories::update(State(state.clone()), Path(cid), admin.clone(),
+        Form(serde_json::from_value(renamed.clone()).unwrap())).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert!(matches!(categories::update(State(state.clone()), Path(cid), admin.clone(),
+        Form(serde_json::from_value(renamed).unwrap())).await, Err(AppError::Conflict(_))));
+    assert_eq!(current_number(&state, 1).await, 1);
+    assert_eq!(category_ids(&historical_metadata(&state, 1, 1).await), vec![cid]);
+    assert_eq!(historical_metadata(&state, 1, 1).await.categories()[0].name, "Unità audio");
+    assert!(matches!(categories::view(State(state.clone()), Path("Unità video".into()),
+        HeaderMap::new()).await, Err(AppError::NotFound(_))));
+}

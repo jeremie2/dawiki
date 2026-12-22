@@ -6,7 +6,7 @@
     <link rel="icon" type="image/png" sizes="155x155" href="/static/favicon.png">
     <title>{% block title %}DaWiki{% endblock title %}</title>
 
-    <link rel="stylesheet" href="/static/css/wiki.css?v=7">
+    <link rel="stylesheet" href="/static/css/wiki.css?v=10">
     <link rel="stylesheet" href="/static/css/site-header.css">
     <link rel="stylesheet" href="/static/css/custom-tags.css">
     <link rel="stylesheet" href="/static/css/prism.css">
@@ -21,7 +21,10 @@
         <a class="site-brand" href="/">Wiki ubuntu-it</a>
 
         <nav class="site-nav" aria-label="Navigazione principale">
-            <a href="/Partecipa">Partecipa</a>
+            <a href="/~ricerca">🔍Cerca</a>
+            {% if not authenticated %}
+                <a href="/Partecipa">Partecipa</a>
+            {% endif %}
             <a href="/FAQ">FAQ</a>
             <a href="https://www.ubuntu-it.org/">ubuntu-it</a>
             {% if authenticated %}
@@ -83,9 +86,10 @@
                     {% elif attachments_url is defined %}
                         <a href="{{ attachments_url }}">Allegati</a>
                     {% endif %}
+                    {% if subpages_url %}<a href="{{ subpages_url }}">Sottopagine</a>{% endif %}
                     {% if can_edit_page %}
                         <a href="{{ edit_url }}">Modifica</a>
-                    {% elif not authenticated and not page_trashed_at and not show_page_trash and not show_revision and not show_diff and not show_recent_changes %}
+                    {% elif not authenticated and not page_trashed_at and not show_page_trash and not show_revision and not show_diff and not show_recent_changes and not show_category_service and not show_search %}
                         <a href="/~login">Accedi per modificare</a>
                     {% endif %}
                     {% if page_actions_visible %}
@@ -99,7 +103,9 @@
                         <a href="{{ lifecycle_url }}">{% if page_trashed_at %}Ripristina pagina dal cestino{% else %}Cestina pagina{% endif %}</a>
                         {% if delete_url %}<a href="{{ delete_url }}">Elimina definitivamente pagina</a>{% endif %}
                     {% endif %}
+                    <a href="/~categorie">Categorie</a>
                     <a href="/~cestino">Cestino delle pagine</a>
+                    {% if can_manage_categories %}<a href="/~gestione-categorie">Gestione categorie</a>{% endif %}
                     {% if can_manage_redirects %}<a href="/~redirect">Gestione redirect</a>{% endif %}
                     {% if can_manage_archive %}<a href="/~archivio-allegati">Archivio allegati</a>{% endif %}
                     {% if authenticated %}<a href="/~nuova">Nuova pagina</a>{% endif %}

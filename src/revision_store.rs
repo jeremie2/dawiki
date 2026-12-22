@@ -1,7 +1,7 @@
 //! Shared transactional write operations for page snapshots.
 //! The caller must acquire the write guard before invoking these functions.
 
-use crate::page_metadata::{self, PageMetadata};
+use crate::{error::AppError, page_categories, page_metadata::{self, PageMetadata}};
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
@@ -22,7 +22,7 @@ pub async fn recent_comments(
     .await
 }
 
-/// Append title, Markdown, forum topic and all selected series atomically.
+/// Append title, Markdown, forum topic, releases and categories atomically.
 pub async fn append_revision(
     tx: &mut Transaction<'_, Sqlite>,
     page_id: i64,
@@ -93,7 +93,8 @@ async fn append_revision_kind(
     .bind(page_id)
     .fetch_one(&mut **tx)
     .await?;
-    page_metadata::snapshot_releases(tx, page_id, revision_id).await
+    page_metadata::snapshot_releases(tx, page_id, revision_id).await?;
+    page_categories::snapshot(tx, page_id, revision_id).await
 }
 
 /// Apply an edit or restore after the caller has serialized and authorized the write.
@@ -102,19 +103,22 @@ pub async fn update_snapshot(
     tx: &mut Transaction<'_, Sqlite>,
     page_id: i64,
     title: Option<&str>,
-    prepared: &PreparedRender<'_>,
+    markdown: &str,
+    prepared: Option<&PreparedRender<'_>>,
     metadata: Option<&PageMetadata>,
     author_id: i64,
     comment: Option<&str>,
-) -> Result<bool, sqlx::Error> {
-    let (old_title, old_markdown) = sqlx::query_as::<_, (String, String)>(
-        "SELECT title, markdown FROM pages WHERE id = ?",
+) -> Result<bool, AppError> {
+    let (old_title, old_markdown, cache_current) = sqlx::query_as::<_, (String, String, bool)>(
+        "SELECT title, markdown,
+                COALESCE(render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL, 0)
+         FROM pages WHERE id = ?",
     )
+    .bind(RENDER_VERSION)
     .bind(page_id)
     .fetch_one(&mut **tx)
     .await?;
     let title = title.unwrap_or(&old_title);
-    let markdown = prepared.markdown();
     let metadata_changed = match metadata {
         Some(value) => &page_metadata::load_current(&mut **tx, page_id).await? != value,
         None => false,
@@ -124,25 +128,43 @@ pub async fn update_snapshot(
         return Ok(false);
     }
 
-    // Publish the canonical source and its rendering in the same statement.
-    sqlx::query(
-        "UPDATE pages SET title = ?, markdown = ?, html = ?, toc_html = ?,
-         render_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    )
-        .bind(title)
-        .bind(markdown)
-        .bind(prepared.html())
-        .bind(prepared.toc_html())
-        .bind(RENDER_VERSION)
-        .bind(page_id)
-        .execute(&mut **tx)
-        .await?;
+    if markdown != old_markdown.as_str() || !cache_current {
+        // The preflight rendering is usable only for this exact source;
+        // the authoritative check is under the serialized write guard.
+        let fallback;
+        let prepared = if let Some(value) = prepared.filter(|value| value.markdown() == markdown) {
+            value
+        } else {
+            fallback = PreparedRender::new(markdown)?;
+            &fallback
+        };
+        sqlx::query(
+            "UPDATE pages SET title = ?, markdown = ?, html = ?, toc_html = ?,
+             render_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        )
+            .bind(title)
+            .bind(markdown)
+            .bind(prepared.html())
+            .bind(prepared.toc_html())
+            .bind(RENDER_VERSION)
+            .bind(page_id)
+            .execute(&mut **tx)
+            .await?;
+        prepared.sync_attachment_references(tx, page_id).await?;
+    } else {
+        // Categories, title, forum and releases are not renderer inputs.
+        // Leave the entire valid cache and reference index untouched.
+        sqlx::query("UPDATE pages SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(title)
+            .bind(page_id)
+            .execute(&mut **tx)
+            .await?;
+    }
 
     if let Some(value) = metadata.filter(|_| metadata_changed) {
         page_metadata::replace_current(tx, page_id, value).await?;
     }
 
-    prepared.sync_attachment_references(tx, page_id).await?;
     append_revision(tx, page_id, author_id, comment).await?;
     Ok(true)
 }

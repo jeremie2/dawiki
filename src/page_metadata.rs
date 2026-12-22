@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, SqliteConnection, Transaction};
-use crate::error::AppError;
+use crate::{error::AppError, page_categories::{self, Category, EditorCategoryGroup}};
 use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -48,6 +48,7 @@ pub struct PageMetadata {
     // A sorted set represented as a vector for convenient rendering and comparison.
     versions: Vec<String>,
     forum_topic_id: Option<i64>,
+    categories: Vec<Category>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,11 +95,15 @@ impl PageMetadata {
         // Length then lexical order is chronological (9.10 before 10.04).
         versions.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
         versions.dedup();
-        Self { versions, forum_topic_id }
+        Self { versions, forum_topic_id, categories: Vec::new() }
     }
 
     pub fn view(&self) -> MetadataView<'_> {
         MetadataView { versions: self.versions(), forum_url: self.forum_url() }
+    }
+
+    pub fn categories(&self) -> &[Category] {
+        &self.categories
     }
 
     pub fn versions(&self) -> &[String] {
@@ -156,6 +161,7 @@ pub struct EditorMetadata {
     previous: Vec<EditorRelease>,
     previous_selected: usize,
     forum_url: String,
+    category_groups: Vec<EditorCategoryGroup>,
 }
 
 impl EditorMetadata {
@@ -164,7 +170,9 @@ impl EditorMetadata {
         metadata: &PageMetadata,
     ) -> Result<Self, AppError> {
         let catalog = load_catalog(connection).await?;
-        Self::from_catalog(catalog, metadata)
+        let mut editor = Self::from_catalog(catalog, metadata)?;
+        editor.category_groups = page_categories::editor_groups(connection, metadata.categories()).await?;
+        Ok(editor)
     }
 
     fn from_catalog(catalog: Vec<UbuntuRelease>, metadata: &PageMetadata) -> Result<Self, AppError> {
@@ -189,22 +197,26 @@ impl EditorMetadata {
         Ok(Self {
             supported, previous, previous_selected,
             forum_url: metadata.forum_url().unwrap_or_default(),
+            category_groups: Vec::new(),
         })
     }
 }
 
-/// A supplied object replaces the whole editorial metadata set.
+/// A supplied object replaces releases and forum; category_ids is optional for legacy clients.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetadataInput {
     versions: Vec<String>,
     forum_url: String,
+    // Legacy clients omit this field and must not clear existing memberships.
+    #[serde(default)]
+    category_ids: Option<Vec<i64>>,
 }
 
 impl MetadataInput {
-    pub async fn validate(&self, connection: &mut SqliteConnection) -> Result<PageMetadata, AppError> {
+    pub async fn validate(&self, connection: &mut SqliteConnection, page_id: Option<i64>) -> Result<PageMetadata, AppError> {
         let catalog = load_catalog(connection).await?;
-        PageMetadata::from_input(&self.versions, &self.forum_url, &catalog)
+        let mut metadata = PageMetadata::from_input(&self.versions, &self.forum_url, &catalog)
             .map_err(|error| match error {
                 MetadataError::UnknownVersion(_) => AppError::InvalidMetadata(
                     "Una delle versioni Ubuntu selezionate non è presente nel catalogo.".into(),
@@ -212,7 +224,13 @@ impl MetadataInput {
                 MetadataError::InvalidForumUrl => AppError::InvalidMetadata(
                     "Inserisci un indirizzo HTTPS valido di una discussione del forum ubuntu-it.".into(),
                 ),
-            })
+            })?;
+        metadata.categories = match (self.category_ids.as_deref(), page_id) {
+            (Some(ids), _) => page_categories::validate(connection, ids).await?,
+            (None, Some(id)) => page_categories::load_current(connection, id).await?,
+            (None, None) => Vec::new(),
+        };
+        Ok(metadata)
     }
 }
 
@@ -223,7 +241,7 @@ pub struct MetadataView<'a> {
     forum_url: Option<String>,
 }
 
-/// A single query retrieves both parts of the current editorial metadata.
+/// Read the current editorial metadata within the caller’s database snapshot.
 pub async fn load_current(
     connection: &mut SqliteConnection,
     page_id: i64,
@@ -234,9 +252,11 @@ pub async fn load_current(
          WHERE p.id = ?",
     )
     .bind(page_id)
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await?;
-    metadata_from_rows(rows)
+    let mut metadata = metadata_from_rows(rows)?;
+    metadata.categories = page_categories::load_current(connection, page_id).await?;
+    Ok(metadata)
 }
 
 /// Read the independent snapshot using the revision's global ID.
@@ -250,9 +270,11 @@ pub async fn load_revision(
          WHERE r.id = ?",
     )
     .bind(revision_id)
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await?;
-    metadata_from_rows(rows)
+    let mut metadata = metadata_from_rows(rows)?;
+    metadata.categories = page_categories::load_revision(connection, revision_id).await?;
+    Ok(metadata)
 }
 
 fn metadata_from_rows(rows: Vec<(Option<i64>, Option<String>)>) -> Result<PageMetadata, sqlx::Error> {
@@ -283,7 +305,7 @@ pub(crate) async fn replace_current(
             .execute(&mut **tx)
             .await?;
     }
-    Ok(())
+    page_categories::replace_current(tx, page_id, metadata.categories()).await
 }
 
 /// Copy the current release associations into a newly inserted revision.

@@ -11,6 +11,7 @@ mod html_sanitizer;
 mod markdown;
 mod media_storage;
 mod page_metadata;
+mod page_categories;
 mod page_path;
 mod render_cache;
 mod revision_store;
@@ -116,6 +117,17 @@ async fn main() {
         .route("/~rinomina/{*path}", get(routes::page_rename::show).post(routes::page_rename::apply))
         .route("/~redirect", get(routes::redirects::list).post(routes::redirects::create))
         .route("/~redirect/elimina", post(routes::redirects::remove))
+        .route("/~ricerca", get(routes::search::view))
+        .route("/~categorie", get(routes::categories::index))
+        .route("/~categoria/{name}", get(routes::categories::view))
+        .route("/~gestione-categorie", get(routes::categories::manage)
+            .post(routes::categories::create)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/~gestione-categorie/{id}", get(routes::categories::edit_form)
+            .post(routes::categories::update)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/~gestione-categorie/{id}/elimina", post(routes::categories::remove)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~cestino", get(routes::page_lifecycle::list))
         .route("/~elimina/{*path}", get(routes::page_delete::show).post(routes::page_delete::apply)
             .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
