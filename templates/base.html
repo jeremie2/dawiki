@@ -22,7 +22,9 @@
 
         <nav class="site-nav" aria-label="Navigazione principale">
             <a href="/~ricerca">🔍Cerca</a>
-            <a href="/Partecipa">Partecipa</a>
+            {% if not authenticated %}
+                <a href="/Partecipa">Partecipa</a>
+            {% endif %}
             <a href="/FAQ">FAQ</a>
             <a href="https://www.ubuntu-it.org/">ubuntu-it</a>
             {% if authenticated %}
