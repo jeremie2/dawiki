@@ -6,6 +6,14 @@ const assert = require("node:assert/strict");
 const readScript = name => fs.readFileSync(path.join(__dirname, "../static/js", name), "utf8");
 const metadataCode = readScript("editor_metadata.js");
 const editorCode = readScript("editor_n_buttons.js");
+const template = fs.readFileSync(path.join(__dirname, "../templates/page_editor.html"), "utf8");
+
+// The native details element starts closed, and all checkboxes stay inside it.
+const categoryPanel = template.match(/<details\b[^>]*id="metadata-categories"[^>]*>([\s\S]*?)<\/details>/);
+assert.ok(categoryPanel, "category selector is a native disclosure");
+assert.ok(!/\bopen\b/.test(categoryPanel[0].split(">")[0]), "starts collapsed");
+assert.match(categoryPanel[1], /<summary>[^<]*<span id="metadata-category-summary"/);
+assert.match(categoryPanel[1], /name="category_ids"/);
 
 // Exercises the actual editor scripts, without a server or browser dependency.
 function harness(mode) {
@@ -93,12 +101,12 @@ function harness(mode) {
 (async()=>{
     const c=harness("create");
     assert.equal(c.guide.hasChanges(),false);
-    assert.match(c.element("metadata-category-summary").textContent,/Si consiglia/);
+    assert.equal(c.element("metadata-category-summary").textContent,"(0 selezionate · si consiglia almeno una categoria)");
     c.hardware.checked=true;c.hardware.handlers.change();
     assert.equal(c.guide.hasChanges(),true,"category-only edits count as a dirty draft");
-    assert.match(c.element("metadata-category-summary").textContent,/1 categoria selezionata/);
+    assert.equal(c.element("metadata-category-summary").textContent,"(1 selezionata)");
     c.review.checked=true;c.review.handlers.change();
-    assert.match(c.element("metadata-category-summary").textContent,/2 categorie selezionate/);
+    assert.equal(c.element("metadata-category-summary").textContent,"(2 selezionate)");
     assert.equal(c.element("metadata-selection-summary").textContent,"Nessuna versione indicata.");
     c.standard.checked=true;c.standard.handlers.change();
     assert.equal(c.guide.hasChanges(),true);
@@ -115,6 +123,7 @@ function harness(mode) {
     assert.equal(c.getValidityChecks(),1);
     c.setValid(true);
     c.element("page-custom-title").value="Schede video AMD";
+    c.element("metadata-categories").open=false;
     const failed=c.save();
     assert.equal(c.requests[0].url,"/~nuova");
     assert.equal(c.requests[0].payload.custom_title,"Schede video AMD");
@@ -148,6 +157,7 @@ function harness(mode) {
 
     const e=harness("edit");
     assert.equal(e.guide.hasChanges(),false);
+    assert.equal(e.element("metadata-category-summary").textContent,"(1 selezionata)", "saved category counted without opening the panel");
     e.element("page-custom-title").value="Titolo modificato";
     await e.cancel();
     assert.equal(e.confirmations.length,1,"title-only changes trigger confirmation");

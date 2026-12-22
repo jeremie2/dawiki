@@ -382,7 +382,8 @@
     padding-top: 12px;
 }
 
-.metadata-previous summary {
+.metadata-previous summary,
+.metadata-categories summary {
     cursor: pointer;
     font-weight: 600;
 }
@@ -552,7 +553,15 @@
     .editor-image-attachments { border-bottom-color: #aaa; }
 }
 
-/* Editorial categories: keep the checkbox grid readable at narrow widths. */
+/* Editorial categories: collapsed by default, with a persistent selection count. */
+.metadata-categories {
+    overflow-wrap: anywhere;
+}
+.metadata-category-options {
+    margin-top: 12px;
+}
+
+/* Keep the checkbox grid readable at narrow widths. */
 .metadata-category-group + .metadata-category-group {
     margin-top: 12px;
 }

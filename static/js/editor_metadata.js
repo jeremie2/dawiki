@@ -39,8 +39,8 @@ const guideMetadata = (() => {
     function refreshCategorySummary() {
         const count = categories.filter(option => option.checked).length;
         categorySummary.textContent = count
-            ? `${count} ${count === 1 ? "categoria selezionata" : "categorie selezionate"}.`
-            : "Si consiglia di assegnare almeno una categoria alla pagina.";
+            ? `(${count} ${count === 1 ? "selezionata" : "selezionate"})`
+            : "(0 selezionate · si consiglia almeno una categoria)";
     }
 
     versions.forEach(option => option.addEventListener("change", refreshSummary));
