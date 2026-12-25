@@ -307,15 +307,14 @@ button {
 }
 
 .slogan {
-    /*font-size: clamp(1.5rem, 1.25rem + 1.33vw, 2.25rem);*/
     font-size: clamp(1.25rem, 1.083rem + 0.89vw, 1.75rem);
     padding-top: 15px;
 }
 
 .area {
-  --gap: 1.2rem; /* 24px di spazio tra i div */
-  --cols: 3;     /* Numero massimo di colonne */
-  --min-col-width: 280px; /* Larghezza minima di ogni card prima di andare a capo */
+  --gap: 1.2rem;
+  --cols: 3;
+  --min-col-width: 280px;
 
   display: grid;
   gap: var(--gap);

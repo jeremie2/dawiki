@@ -190,7 +190,7 @@
     color: var(--panel-text);
 }
 
-.page-actions-menu summary {
+.page-actions-menu > summary {
     background-color: var(--panel-background);
     color: var(--panel-text);
     cursor: pointer;
@@ -209,6 +209,9 @@
     flex-direction: column;
     width: max-content;
     max-width: min(260px, 75vw);
+    max-height: min(65vh, 32rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     background: var(--panel-background);
     color: var(--panel-text);
@@ -240,6 +243,53 @@
     border-bottom: 1px solid #777;
     font-size: 14px;
     opacity: .75;
+}
+
+/* Common commands are grouped without exposing an empty section on service pages. */
+.page-actions-group {
+    display: flex;
+    flex-direction: column;
+}
+
+/* The primary group uses only context-appropriate actions. */
+.page-actions-primary:not(:has(> a, > .protected-label)) {
+    display: none;
+}
+
+.page-actions-primary:has(> a, > .protected-label) + .page-actions-navigation,
+.page-actions-create {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid #777;
+}
+
+/* Fold staff-only commands into a second native disclosure. */
+.page-actions-extra {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid #777;
+}
+
+.page-actions-extra > summary {
+    padding: 8px;
+    color: var(--panel-link);
+    font-size: 16px;
+    cursor: pointer;
+}
+
+.page-actions-extra > summary:hover,
+.page-actions-extra > summary:focus-visible {
+    text-decoration: underline;
+}
+
+.page-actions-extra > .page-actions-extra-links {
+    display: none;
+    padding-left: 12px;
+}
+
+.page-actions-extra[open] > .page-actions-extra-links {
+    display: flex;
+    flex-direction: column;
 }
 
 /* Keep logout a POST form without introducing an extra flex box. */
