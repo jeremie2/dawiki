@@ -120,7 +120,7 @@ pub async fn update_snapshot(
     .await?;
     let title = title.unwrap_or(&old_title);
     let metadata_changed = match metadata {
-        Some(value) => &page_metadata::load_current(&mut **tx, page_id).await? != value,
+        Some(value) => &page_metadata::load_current(tx, page_id).await? != value,
         None => false,
     };
 

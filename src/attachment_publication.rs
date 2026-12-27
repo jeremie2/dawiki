@@ -405,8 +405,8 @@ async fn write_metadata(
     prepared: &PreparedFile,
 ) -> Result<PublishedAttachment, PublishError> {
     // Serialization is provided by BEGIN IMMEDIATE in publish().
-    let current = resolve_target(&mut **tx, target, actor_id, file_name).await?;
-    check_expected(&mut **tx, current.as_ref(), expected).await?;
+    let current = resolve_target(tx, target, actor_id, file_name).await?;
+    check_expected(tx, current.as_ref(), expected).await?;
     let id = match &current {
         Some(attachment) => attachment.id,
         None => match target {

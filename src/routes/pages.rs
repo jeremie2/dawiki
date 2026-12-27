@@ -236,7 +236,7 @@ pub async fn view_revision(
         )));
     };
 
-    let metadata = page_metadata::load_revision(&mut *tx, revision.id).await?;
+    let metadata = page_metadata::load_revision(&mut tx, revision.id).await?;
     tx.commit().await?;
 
     let rendered = render_markdown(&revision.markdown)?;
@@ -344,7 +344,7 @@ pub async fn restore_revision(
             "SELECT id, title, markdown FROM page_revisions
              WHERE page_id = ? AND revision_number = ?",
         ).bind(id).bind(number).fetch_one(&mut *tx).await?;
-        let metadata = page_metadata::load_revision(&mut *tx, revision_id).await?;
+        let metadata = page_metadata::load_revision(&mut tx, revision_id).await?;
         // The authorized historical source was read under the write guard.
         // A metadata-only restoration can reuse the existing valid cache.
         revision_store::update_snapshot(
@@ -450,8 +450,8 @@ pub async fn view_diff(
     if old.2.len().saturating_add(new.2.len()) > 1_000_000 {
         return Err(AppError::BadRequest("Revisioni troppo grandi per il confronto.".into()));
     }
-    let old_metadata = page_metadata::load_revision(&mut *tx, old.0).await?;
-    let new_metadata = page_metadata::load_revision(&mut *tx, new.0).await?;
+    let old_metadata = page_metadata::load_revision(&mut tx, old.0).await?;
+    let new_metadata = page_metadata::load_revision(&mut tx, new.0).await?;
     tx.commit().await?;
     let old_text = old.2.clone();
     let new_text = new.2.clone();
@@ -537,11 +537,9 @@ async fn view_page_by_path(
     let Some(page) = page else {
         // Only ordinary page requests follow aliases. Editor, attachment and
         // revision endpoints require a real canonical page path.
-        if !show_source {
-            if let Some(target) = redirects::resolve(&mut tx, path).await? {
-                tx.commit().await?;
-                return Ok(redirects::page_redirect(&target));
-            }
+        if !show_source && let Some(target) = redirects::resolve(&mut tx, path).await? {
+            tx.commit().await?;
+            return Ok(redirects::page_redirect(&target));
         }
         return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
     };
@@ -550,13 +548,13 @@ async fn view_page_by_path(
     let metadata = if show_source {
         None
     } else {
-        Some(page_metadata::load_current(&mut *tx, page.id).await?)
+        Some(page_metadata::load_current(&mut tx, page.id).await?)
     };
     // Only pages with selected versions need the support catalog. Read it
     // within the same transaction, before doing Markdown rendering.
     let guide = match metadata.as_ref() {
         Some(metadata) if !metadata.versions().is_empty() => {
-            let catalog = page_metadata::load_catalog(&mut *tx).await?;
+            let catalog = page_metadata::load_catalog(&mut tx).await?;
             Some(metadata.guide_presentation(&catalog))
         }
         Some(metadata) => Some(metadata.guide_presentation(&[])),
@@ -680,7 +678,7 @@ pub async fn create_page(
         Ok(result) => {
             let page_id = result.last_insert_rowid();
             if let Some(input) = payload.metadata.as_ref() {
-                let metadata = input.validate(&mut *tx, None).await?;
+                let metadata = input.validate(&mut tx, None).await?;
                 page_metadata::replace_current(&mut tx, page_id, &metadata).await?;
             }
             prepared.sync_attachment_references(&mut tx, page_id).await?;

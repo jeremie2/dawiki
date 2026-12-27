@@ -49,9 +49,9 @@ pub async fn show_edit_form(
     }
 
     // Read title, text, base revision and metadata in one consistent snapshot.
-    let metadata = page_metadata::load_current(&mut *tx, page_id).await?;
-    let editor_metadata = EditorMetadata::load(&mut *tx, &metadata).await?;
-    let recent_comments = revision_store::recent_comments(&mut *tx, user.id).await?;
+    let metadata = page_metadata::load_current(&mut tx, page_id).await?;
+    let editor_metadata = EditorMetadata::load(&mut tx, &metadata).await?;
+    let recent_comments = revision_store::recent_comments(&mut tx, user.id).await?;
     tx.commit().await?;
 
     let mut context = page_editor_context(&format!("Modifica /{path}"), "edit", &path, &markdown);
@@ -239,7 +239,7 @@ pub async fn update_page(
     // Validate after the guarded first write. On error the transaction rolls
     // back, including consumption of the lock.
     let metadata = match payload.metadata.as_ref() {
-        Some(input) => Some(input.validate(&mut *tx, Some(page_id)).await?),
+        Some(input) => Some(input.validate(&mut tx, Some(page_id)).await?),
         None => None,
     };
     revision_store::update_snapshot(

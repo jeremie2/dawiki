@@ -217,7 +217,7 @@ async fn render_list(
     // private trash metadata, in case the owner ACL or role has changed.
     if can_upload {
         let actor_id = user.as_ref().expect("upload requires a user").id;
-        match attachment_publication::check_permission(&mut *tx, page.id, actor_id).await {
+        match attachment_publication::check_permission(&mut tx, page.id, actor_id).await {
             Ok(()) => {}
             Err(PublishError::Forbidden | PublishError::PageNotFound) => can_upload = false,
             Err(PublishError::Database(error)) => return Err(error.into()),
@@ -228,33 +228,33 @@ async fn render_list(
         }
     }
     let can_purge = if can_upload && !json_format {
-        attachment_trash::staff_allowed(&mut *tx,
+        attachment_trash::staff_allowed(&mut tx,
             user.as_ref().expect("management requires user").id).await?
     } else { false };
-    let files = attachments::list_owned(&mut *tx, page.id).await?;
-    let reference_index_complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
+    let files = attachments::list_owned(&mut tx, page.id).await?;
+    let reference_index_complete = attachments::reference_index_complete(&mut tx, RENDER_VERSION).await?;
     let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
     for (attachment_id, page_id, using_path) in
-        attachments::verified_owned_usage(&mut *tx, page.id, RENDER_VERSION).await?
+        attachments::verified_owned_usage(&mut tx, page.id, RENDER_VERSION).await?
     {
         usage.entry(attachment_id).or_default().push(usage_page(page.id, page_id, using_path));
     }
     // Keep the editor's owned-only JSON contract unchanged. The reverse
     // inventory belongs to the HTML attachments page.
     let can_manage_archive = if !json_format && user.as_ref().is_some_and(|u| can_edit_protected(u.role)) {
-        attachment_trash::staff_allowed(&mut *tx, user.as_ref().expect("staff user").id).await?
+        attachment_trash::staff_allowed(&mut tx, user.as_ref().expect("staff user").id).await?
     } else { false };
     let (foreign_items, detached_items, missing_items) = if json_format {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
-        referenced_items(attachments::referenced_attachments(&mut *tx, page.id, RENDER_VERSION).await?,
+        referenced_items(attachments::referenced_attachments(&mut tx, page.id, RENDER_VERSION).await?,
             page.id, can_manage_archive)
     };
     // Only users who may edit the owner see trash metadata/preview IDs.
     // The editor's JSON continues to contain active attachments only.
     let trash_items = if can_upload && !json_format {
         let names = files.iter().map(|file| (file.id, file)).collect::<HashMap<_, _>>();
-        attachments::list_trash(&mut *tx, page.id).await?.into_iter().filter_map(|file| {
+        attachments::list_trash(&mut tx, page.id).await?.into_iter().filter_map(|file| {
             let pending = file.purge_pending == 1;
             if pending && !can_purge { return None; }
             let owner = names.get(&file.attachment_id)?;
@@ -397,14 +397,14 @@ pub async fn archive(
         return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
     }
     let mut tx = state.database.begin().await?;
-    if !attachment_trash::staff_allowed(&mut *tx, user.id).await? {
+    if !attachment_trash::staff_allowed(&mut tx, user.id).await? {
         return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
     }
-    let complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
-    let files = attachments::list_detached(&mut *tx).await?;
-    let trash = attachments::list_detached_trash(&mut *tx).await?;
+    let complete = attachments::reference_index_complete(&mut tx, RENDER_VERSION).await?;
+    let files = attachments::list_detached(&mut tx).await?;
+    let trash = attachments::list_detached_trash(&mut tx).await?;
     let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
-    for (attachment_id, page_id, using_path) in attachments::verified_detached_usage(&mut *tx, RENDER_VERSION).await? {
+    for (attachment_id, page_id, using_path) in attachments::verified_detached_usage(&mut tx, RENDER_VERSION).await? {
         // There is no owning page, so no reference can be "this page".
         usage.entry(attachment_id).or_default().push(usage_page(0, page_id, using_path));
     }

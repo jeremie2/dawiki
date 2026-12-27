@@ -63,11 +63,11 @@ pub fn extract(sanitized_html: &str) -> Vec<MediaReference> {
     {
         let mut cleaner = page_html_cleaner();
         cleaner.attribute_filter(move |element, attribute, value| {
-            if matches!((element, attribute), ("img", "src") | ("a", "href")) {
-                if let Some(target) = parse_reference(value) {
-                    collected.lock().expect("reference collector")
-                        .insert((target.attachment_id, target.file_name));
-                }
+            if matches!((element, attribute), ("img", "src") | ("a", "href"))
+                && let Some(target) = parse_reference(value)
+            {
+                collected.lock().expect("reference collector")
+                    .insert((target.attachment_id, target.file_name));
             }
             Some(Cow::Borrowed(value))
         });
