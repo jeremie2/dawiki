@@ -158,11 +158,11 @@ fn no_store(mut response: Response) -> Response {
 }
 
 fn size_label(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 && bytes % (1024 * 1024) == 0 {
+    if bytes >= 1024 * 1024 && bytes.is_multiple_of(1024 * 1024) {
         format!("{} MiB", bytes / (1024 * 1024))
     } else if bytes >= 1024 * 1024 {
         format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 && bytes % 1024 == 0 {
+    } else if bytes >= 1024 && bytes.is_multiple_of(1024) {
         format!("{} KiB", bytes / 1024)
     } else if bytes >= 1024 {
         format!("{:.1} KiB", bytes as f64 / 1024.0)
@@ -1035,6 +1035,22 @@ pub async fn archive_replace_apply(
 mod tests {
     use super::*;
     use crate::routes::auth::UserRole;
+
+    #[test]
+    fn size_labels_keep_existing_units_and_rounding() {
+        for (bytes, expected) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1 KiB"),
+            (1536, "1.5 KiB"),
+            (2048, "2 KiB"),
+            (1048576, "1 MiB"),
+            (1572864, "1.5 MiB"),
+            (2097152, "2 MiB"),
+        ] {
+            assert_eq!(size_label(bytes), expected);
+        }
+    }
 
     #[test]
     fn archive_hides_only_verified_unused_inactive_identities() {

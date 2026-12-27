@@ -27,8 +27,6 @@ use std::sync::Arc;
 use tera::Tera;
 use tower_http::services::ServeDir;
 
-const HOME_PAGE_PATH: &str = "Documentazione";
-
 #[tokio::main]
 async fn main() {
     // Maintenance is an explicit CLI operation, never part of a page request.

@@ -856,6 +856,25 @@ mod permission_tests {
     }
 }
 
+#[cfg(test)]
+mod breadcrumb_tests {
+    use super::*;
+
+    #[test]
+    fn creates_breadcrumb_items() {
+        let context = page_view_context("Hardware/Video/Amd", "Schede video AMD", "", "");
+
+        assert_eq!(
+            context.get("breadcrumb"),
+            Some(&serde_json::json!([
+                {"label": "Hardware", "href": "/Hardware"},
+                {"label": "Video", "href": "/Hardware/Video"},
+                {"label": "Amd", "href": "/Hardware/Video/Amd"}
+            ]))
+        );
+    }
+}
+
 /// Adds session-dependent navigation data to a Tera context.
 pub fn insert_navigation_context(context: &mut Context, user: Option<&crate::routes::auth::CurrentUser>) {
     context.insert("authenticated", &user.is_some());
