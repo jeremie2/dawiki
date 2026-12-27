@@ -14,8 +14,8 @@ use tokio::sync::Semaphore;
 
 use crate::{
     app_state::AppState,
-    attachment_publication::{self, ExpectedAttachment, PublishError},
-    attachment_trash::{self, TrashAction},
+    attachment_publication::{self, ExpectedAttachment, PublishError, ReplacementConfirmation},
+    attachment_trash::{self, TrashAction, TrashConfirmation},
     attachments,
     error::AppError,
     media_storage::{self, MediaStorage},
@@ -158,11 +158,11 @@ fn no_store(mut response: Response) -> Response {
 }
 
 fn size_label(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 && bytes % (1024 * 1024) == 0 {
+    if bytes >= 1024 * 1024 && bytes.is_multiple_of(1024 * 1024) {
         format!("{} MiB", bytes / (1024 * 1024))
     } else if bytes >= 1024 * 1024 {
         format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 && bytes % 1024 == 0 {
+    } else if bytes >= 1024 && bytes.is_multiple_of(1024) {
         format!("{} KiB", bytes / 1024)
     } else if bytes >= 1024 {
         format!("{:.1} KiB", bytes as f64 / 1024.0)
@@ -196,18 +196,24 @@ async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
         .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
 }
 
+#[derive(Default)]
+struct ListOptions {
+    uploaded: bool,
+    replaced: bool,
+    json_format: bool,
+    problem: Option<FormProblem>,
+    replacement: Option<Replacement>,
+    trash_notice: Option<TrashAction>,
+}
+
 async fn render_list(
     state: &AppState,
     storage: &MediaStorage,
     path: &str,
     headers: &HeaderMap,
-    notice: bool,
-    replaced: bool,
-    json_format: bool,
-    problem: Option<(StatusCode, &'static str)>,
-    replacement: Option<Replacement>,
-    trash_notice: Option<TrashAction>,
+    options: ListOptions,
 ) -> AppResult {
+    let ListOptions { uploaded, replaced, json_format, problem, replacement, trash_notice } = options;
     let page = owner(state, path).await?;
     let user = current_user(state, headers).await?;
     let mut can_upload = may_upload(&page, user.as_ref());
@@ -217,7 +223,7 @@ async fn render_list(
     // private trash metadata, in case the owner ACL or role has changed.
     if can_upload {
         let actor_id = user.as_ref().expect("upload requires a user").id;
-        match attachment_publication::check_permission(&mut *tx, page.id, actor_id).await {
+        match attachment_publication::check_permission(&mut tx, page.id, actor_id).await {
             Ok(()) => {}
             Err(PublishError::Forbidden | PublishError::PageNotFound) => can_upload = false,
             Err(PublishError::Database(error)) => return Err(error.into()),
@@ -228,33 +234,33 @@ async fn render_list(
         }
     }
     let can_purge = if can_upload && !json_format {
-        attachment_trash::staff_allowed(&mut *tx,
+        attachment_trash::staff_allowed(&mut tx,
             user.as_ref().expect("management requires user").id).await?
     } else { false };
-    let files = attachments::list_owned(&mut *tx, page.id).await?;
-    let reference_index_complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
+    let files = attachments::list_owned(&mut tx, page.id).await?;
+    let reference_index_complete = attachments::reference_index_complete(&mut tx, RENDER_VERSION).await?;
     let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
     for (attachment_id, page_id, using_path) in
-        attachments::verified_owned_usage(&mut *tx, page.id, RENDER_VERSION).await?
+        attachments::verified_owned_usage(&mut tx, page.id, RENDER_VERSION).await?
     {
         usage.entry(attachment_id).or_default().push(usage_page(page.id, page_id, using_path));
     }
     // Keep the editor's owned-only JSON contract unchanged. The reverse
     // inventory belongs to the HTML attachments page.
     let can_manage_archive = if !json_format && user.as_ref().is_some_and(|u| can_edit_protected(u.role)) {
-        attachment_trash::staff_allowed(&mut *tx, user.as_ref().expect("staff user").id).await?
+        attachment_trash::staff_allowed(&mut tx, user.as_ref().expect("staff user").id).await?
     } else { false };
     let (foreign_items, detached_items, missing_items) = if json_format {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
-        referenced_items(attachments::referenced_attachments(&mut *tx, page.id, RENDER_VERSION).await?,
+        referenced_items(attachments::referenced_attachments(&mut tx, page.id, RENDER_VERSION).await?,
             page.id, can_manage_archive)
     };
     // Only users who may edit the owner see trash metadata/preview IDs.
     // The editor's JSON continues to contain active attachments only.
     let trash_items = if can_upload && !json_format {
         let names = files.iter().map(|file| (file.id, file)).collect::<HashMap<_, _>>();
-        attachments::list_trash(&mut *tx, page.id).await?.into_iter().filter_map(|file| {
+        attachments::list_trash(&mut tx, page.id).await?.into_iter().filter_map(|file| {
             let pending = file.purge_pending == 1;
             if pending && !can_purge { return None; }
             let owner = names.get(&file.attachment_id)?;
@@ -325,7 +331,7 @@ async fn render_list(
     context.insert("missing_attachments", &missing_items);
     context.insert("reference_index_complete", &reference_index_complete);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
-    context.insert("uploaded", &notice);
+    context.insert("uploaded", &uploaded);
     context.insert("replaced", &replaced);
     context.insert("trashed", &(trash_notice == Some(TrashAction::Trash)));
     context.insert("restored", &(trash_notice == Some(TrashAction::Restore)));
@@ -397,14 +403,14 @@ pub async fn archive(
         return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
     }
     let mut tx = state.database.begin().await?;
-    if !attachment_trash::staff_allowed(&mut *tx, user.id).await? {
+    if !attachment_trash::staff_allowed(&mut tx, user.id).await? {
         return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
     }
-    let complete = attachments::reference_index_complete(&mut *tx, RENDER_VERSION).await?;
-    let files = attachments::list_detached(&mut *tx).await?;
-    let trash = attachments::list_detached_trash(&mut *tx).await?;
+    let complete = attachments::reference_index_complete(&mut tx, RENDER_VERSION).await?;
+    let files = attachments::list_detached(&mut tx).await?;
+    let trash = attachments::list_detached_trash(&mut tx).await?;
     let mut usage: HashMap<i64, Vec<UsagePage>> = HashMap::new();
-    for (attachment_id, page_id, using_path) in attachments::verified_detached_usage(&mut *tx, RENDER_VERSION).await? {
+    for (attachment_id, page_id, using_path) in attachments::verified_detached_usage(&mut tx, RENDER_VERSION).await? {
         // There is no owning page, so no reference can be "this page".
         usage.entry(attachment_id).or_default().push(usage_page(0, page_id, using_path));
     }
@@ -471,8 +477,13 @@ pub async fn show(
     let trash_notice = if query.trashed == Some(1) { Some(TrashAction::Trash) }
         else if query.restored == Some(1) { Some(TrashAction::Restore) }
         else if query.purged == Some(1) { Some(TrashAction::Purge) } else { None };
-    render_list(&state, &storage, &path, &headers, query.uploaded == Some(1),
-        query.replaced == Some(1), query.format.as_deref() == Some("json"), None, None, trash_notice).await
+    render_list(&state, &storage, &path, &headers, ListOptions {
+        uploaded: query.uploaded == Some(1),
+        replaced: query.replaced == Some(1),
+        json_format: query.format.as_deref() == Some("json"),
+        trash_notice,
+        ..ListOptions::default()
+    }).await
 }
 
 type FormProblem = (StatusCode, &'static str);
@@ -603,7 +614,10 @@ async fn upload_problem(
         let (status, message) = problem;
         return Ok(no_store((status, Json(serde_json::json!({ "message": message }))).into_response()));
     }
-    render_list(state, storage, path, headers, false, false, false, Some(problem), None, None).await
+    render_list(state, storage, path, headers, ListOptions {
+        problem: Some(problem),
+        ..ListOptions::default()
+    }).await
 }
 
 pub async fn upload(
@@ -655,7 +669,10 @@ pub async fn upload(
     let was_confirmed = confirmation.is_some();
     let upload_size_label = size_label(data.len() as u64);
     let expected = match confirmation {
-        Some(token) => ExpectedAttachment::Confirmed { token, session_scope: session_scope.clone() },
+        Some(token) => ExpectedAttachment::Confirmed(ReplacementConfirmation {
+            token,
+            session_scope: session_scope.clone(),
+        }),
         None => ExpectedAttachment::Empty,
     };
     match attachment_publication::publish(
@@ -696,8 +713,11 @@ pub async fn upload(
                             "replacement": replacement,
                         }))).into_response()));
                     }
-                    render_list(&state, &storage, &path, &headers, false, false, false,
-                        Some((StatusCode::CONFLICT, message)), Some(replacement), None).await
+                    render_list(&state, &storage, &path, &headers, ListOptions {
+                        problem: Some((StatusCode::CONFLICT, message)),
+                        replacement: Some(replacement),
+                        ..ListOptions::default()
+                    }).await
                 }
                 Err(error) => upload_problem(&state, &storage, &path, &headers, json_format,
                     publication_problem(error)).await,
@@ -743,6 +763,13 @@ fn trash_problem(error: PublishError) -> FormProblem {
     }
 }
 
+/// The requested management dialog, including whether the previous snapshot is stale.
+struct ManagementDialog {
+    action: TrashAction,
+    id: i64,
+    stale: bool,
+}
+
 async fn confirm_management(
     state: &AppState,
     storage: &MediaStorage,
@@ -750,10 +777,9 @@ async fn confirm_management(
     headers: &HeaderMap,
     page: &OwnerPage,
     user: &CurrentUser,
-    action: TrashAction,
-    id: i64,
-    stale: bool,
+    dialog: ManagementDialog,
 ) -> AppResult {
+    let ManagementDialog { action, id, stale } = dialog;
     let csrf = attachment_form_token(headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let scope = attachment_confirmation_scope(headers, page.id)
@@ -822,7 +848,11 @@ pub async fn manage_show(
     {
         return Ok(no_store((StatusCode::FORBIDDEN, "Non hai i permessi per gestire gli allegati.").into_response()));
     }
-    confirm_management(&state, &storage, &path, &headers, &page, &user, query.action, query.id, false).await
+    confirm_management(&state, &storage, &path, &headers, &page, &user, ManagementDialog {
+        action: query.action,
+        id: query.id,
+        stale: false,
+    }).await
 }
 
 pub async fn manage_apply(
@@ -849,7 +879,7 @@ pub async fn manage_apply(
     let scope = attachment_confirmation_scope(&headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     match attachment_trash::apply(&state.database, &storage, page.id, user.id,
-        form.action, form.id, &scope, &form.confirmation).await
+        form.action, form.id, TrashConfirmation { scope: &scope, token: &form.confirmation }).await
     {
         Ok(()) => {
             let notice = match form.action {
@@ -862,8 +892,11 @@ pub async fn manage_apply(
         Err(PublishError::Conflict) => {
             // If the target still exists, show the new snapshot and require a
             // fresh explicit submit. Otherwise return to the list with an error.
-            confirm_management(&state, &storage, &path, &headers, &page, &user,
-                form.action, form.id, true).await
+            confirm_management(&state, &storage, &path, &headers, &page, &user, ManagementDialog {
+                action: form.action,
+                id: form.id,
+                stale: true,
+            }).await
         }
         Err(error) => upload_problem(&state, &storage, &path, &headers, false, trash_problem(error)).await,
     }
@@ -952,7 +985,10 @@ pub async fn archive_manage_apply(
         return Ok(archive_problem((StatusCode::BAD_REQUEST, "Conferma non valida.")));
     }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
-    match attachment_trash::archive_apply(&state.database, &storage, user.id, form.action, form.id, &scope, &form.confirmation).await {
+    match attachment_trash::archive_apply(
+        &state.database, &storage, user.id, form.action, form.id,
+        TrashConfirmation { scope: &scope, token: &form.confirmation },
+    ).await {
         Ok(()) => Ok(archive_notice(match form.action {
             TrashAction::Trash => "trashed=1",
             TrashAction::Restore => "restored=1",
@@ -1024,7 +1060,10 @@ pub async fn archive_replace_apply(
         return Ok(archive_forbidden());
     }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
-    match attachment_publication::archive_publish(&state.database, &storage, id, user.id, &name, token, scope, data).await {
+    match attachment_publication::archive_publish(
+        &state.database, &storage, id, user.id, &name,
+        ReplacementConfirmation { token, session_scope: scope }, data,
+    ).await {
         Ok(file) => Ok(archive_notice(&format!("{}=1#allegato-{}", if file.replaced { "replaced" } else { "uploaded" }, file.id))),
         Err(PublishError::InvalidName) => Ok(archive_problem((StatusCode::BAD_REQUEST, "Utilizza un'immagine con lo stesso nome del file selezionato nell'archivio."))),
         Err(error) => Ok(archive_problem(publication_problem(error))),
@@ -1035,6 +1074,22 @@ pub async fn archive_replace_apply(
 mod tests {
     use super::*;
     use crate::routes::auth::UserRole;
+
+    #[test]
+    fn size_labels_keep_existing_units_and_rounding() {
+        for (bytes, expected) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1 KiB"),
+            (1536, "1.5 KiB"),
+            (2048, "2 KiB"),
+            (1048576, "1 MiB"),
+            (1572864, "1.5 MiB"),
+            (2097152, "2 MiB"),
+        ] {
+            assert_eq!(size_label(bytes), expected);
+        }
+    }
 
     #[test]
     fn archive_hides_only_verified_unused_inactive_identities() {

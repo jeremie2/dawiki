@@ -97,18 +97,24 @@ async fn append_revision_kind(
     page_categories::snapshot(tx, page_id, revision_id).await
 }
 
-/// Apply an edit or restore after the caller has serialized and authorized the write.
+/// Data for one authorized edit or restore.
 /// None for title or metadata means that part of the current snapshot is retained.
+pub struct SnapshotUpdate<'a> {
+    pub page_id: i64,
+    pub title: Option<&'a str>,
+    pub markdown: &'a str,
+    pub prepared: Option<&'a PreparedRender<'a>>,
+    pub metadata: Option<&'a PageMetadata>,
+    pub author_id: i64,
+    pub comment: Option<&'a str>,
+}
+
+/// Apply an edit or restore after the caller has serialized and authorized the write.
 pub async fn update_snapshot(
     tx: &mut Transaction<'_, Sqlite>,
-    page_id: i64,
-    title: Option<&str>,
-    markdown: &str,
-    prepared: Option<&PreparedRender<'_>>,
-    metadata: Option<&PageMetadata>,
-    author_id: i64,
-    comment: Option<&str>,
+    update: SnapshotUpdate<'_>,
 ) -> Result<bool, AppError> {
+    let SnapshotUpdate { page_id, title, markdown, prepared, metadata, author_id, comment } = update;
     let (old_title, old_markdown, cache_current) = sqlx::query_as::<_, (String, String, bool)>(
         "SELECT title, markdown,
                 COALESCE(render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL, 0)
@@ -120,7 +126,7 @@ pub async fn update_snapshot(
     .await?;
     let title = title.unwrap_or(&old_title);
     let metadata_changed = match metadata {
-        Some(value) => &page_metadata::load_current(&mut **tx, page_id).await? != value,
+        Some(value) => &page_metadata::load_current(tx, page_id).await? != value,
         None => false,
     };
 

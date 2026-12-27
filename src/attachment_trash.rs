@@ -31,6 +31,12 @@ impl TrashAction {
     }
 }
 
+/// Proof submitted for a specific trash, restore or purge snapshot.
+pub struct TrashConfirmation<'a> {
+    pub scope: &'a str,
+    pub token: &'a str,
+}
+
 pub struct TrashPreview {
     pub token: String,
     pub file_name: String,
@@ -282,9 +288,9 @@ async fn apply_scope(
     actor_id: i64,
     action: TrashAction,
     id: i64,
-    scope: &str,
-    token: &str,
+    confirmation: TrashConfirmation<'_>,
 ) -> Result<(), PublishError> {
+    let TrashConfirmation { scope, token } = confirmation;
     if action == TrashAction::Purge {
         return purge(db, storage, page_id, actor_id, id, scope, token).await;
     }
@@ -361,16 +367,16 @@ pub async fn archive_preview(
 
 pub async fn apply(
     db: &SqlitePool, storage: &MediaStorage, page_id: i64, actor_id: i64,
-    action: TrashAction, id: i64, scope: &str, token: &str,
+    action: TrashAction, id: i64, confirmation: TrashConfirmation<'_>,
 ) -> Result<(), PublishError> {
-    apply_scope(db, storage, Some(page_id), actor_id, action, id, scope, token).await
+    apply_scope(db, storage, Some(page_id), actor_id, action, id, confirmation).await
 }
 
 pub async fn archive_apply(
     db: &SqlitePool, storage: &MediaStorage, actor_id: i64,
-    action: TrashAction, id: i64, scope: &str, token: &str,
+    action: TrashAction, id: i64, confirmation: TrashConfirmation<'_>,
 ) -> Result<(), PublishError> {
-    apply_scope(db, storage, None, actor_id, action, id, scope, token).await
+    apply_scope(db, storage, None, actor_id, action, id, confirmation).await
 }
 
 #[cfg(test)]
@@ -420,19 +426,23 @@ mod tests {
         let stale = preview(&db, 1, 1, TrashAction::Trash, id, scope).await.unwrap();
         sqlx::query("INSERT INTO attachment_references(page_id,attachment_id,file_name) VALUES(3,?,'x.png')")
             .bind(id).execute(&db).await.unwrap();
-        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Trash, id, scope, &stale.token).await,
+        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Trash, id,
+            TrashConfirmation { scope, token: &stale.token }).await,
             Err(PublishError::Conflict)));
         assert!(matches!(preview(&db, 2, 1, TrashAction::Trash, id, scope).await, Err(PublishError::Forbidden)));
         assert!(matches!(preview(&db, 2, 2, TrashAction::Trash, id, scope).await, Err(PublishError::Conflict)));
         let current = preview(&db, 1, 1, TrashAction::Trash, id, scope).await.unwrap();
         assert_eq!(current.used_by, vec![(3, "Guide".into())]);
-        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Trash, id, "other-session", &current.token).await,
+        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Trash, id,
+            TrashConfirmation { scope: "other-session", token: &current.token }).await,
             Err(PublishError::Conflict)));
         sqlx::query("UPDATE pages SET render_version=1 WHERE id=2").execute(&db).await.unwrap();
-        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Trash, id, scope, &current.token).await,
+        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Trash, id,
+            TrashConfirmation { scope, token: &current.token }).await,
             Err(PublishError::ReferenceIndexIncomplete)));
         sqlx::query("UPDATE pages SET render_version=? WHERE id=2").bind(RENDER_VERSION).execute(&db).await.unwrap();
-        apply(&db, &storage, 1, 1, TrashAction::Trash, id, scope, &current.token).await.unwrap();
+        apply(&db, &storage, 1, 1, TrashAction::Trash, id,
+            TrashConfirmation { scope, token: &current.token }).await.unwrap();
         let active: Option<String> = sqlx::query_scalar("SELECT active_storage_key FROM attachments WHERE id=?")
             .bind(id).fetch_one(&db).await.unwrap();
         assert!(active.is_none());
@@ -451,11 +461,13 @@ mod tests {
         let old_path = directory.0.join("media").join(&original.storage_key);
         let backup_path = directory.0.join("test-backup");
         fs::rename(&old_path, &backup_path).unwrap();
-        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Restore, old_id, scope, &restore.token).await,
+        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Restore, old_id,
+            TrashConfirmation { scope, token: &restore.token }).await,
             Err(PublishError::Storage(_))));
         fs::rename(&backup_path, &old_path).unwrap();
         assert_eq!(trash_rows(&db, 1).await.len(), 1);
-        apply(&db, &storage, 1, 1, TrashAction::Restore, old_id, scope, &restore.token).await.unwrap();
+        apply(&db, &storage, 1, 1, TrashAction::Restore, old_id,
+            TrashConfirmation { scope, token: &restore.token }).await.unwrap();
         let active: (String, String, i64) = sqlx::query_as(
             "SELECT active_storage_key,active_uploaded_at,active_uploaded_by FROM attachments WHERE id=?")
             .bind(id).fetch_one(&db).await.unwrap();
@@ -466,7 +478,8 @@ mod tests {
         assert_eq!(rows[0].storage_key, new.storage_key);
         assert_eq!(rows[0].uploaded_by, Some(2));
         assert_eq!(rows[0].trashed_by, Some(1));
-        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Restore, old_id, scope, &restore.token).await,
+        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Restore, old_id,
+            TrashConfirmation { scope, token: &restore.token }).await,
             Err(PublishError::Conflict)));
         let refs: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_references WHERE attachment_id=?")
             .bind(id).fetch_one(&db).await.unwrap();
@@ -488,35 +501,36 @@ mod tests {
         assert!(!confirm.pending);
         sqlx::query("UPDATE users SET role='user' WHERE id=2").execute(&db).await.unwrap();
         assert!(matches!(apply(&db, &storage, 1, 2, TrashAction::Purge, purge_id,
-            "staff-session", &confirm.token).await, Err(PublishError::Forbidden)));
+            TrashConfirmation { scope: "staff-session", token: &confirm.token }).await, Err(PublishError::Forbidden)));
         sqlx::query("UPDATE users SET role='staff' WHERE id=2").execute(&db).await.unwrap();
         let new_path = directory.0.join("media").join(&new.storage_key);
         sqlx::query("PRAGMA synchronous=NORMAL").execute(&db).await.unwrap();
         assert!(matches!(apply(&db, &storage, 1, 2, TrashAction::Purge, purge_id,
-            "staff-session", &confirm.token).await, Err(PublishError::PurgeDurability)));
+            TrashConfirmation { scope: "staff-session", token: &confirm.token }).await, Err(PublishError::PurgeDurability)));
         assert_eq!(trash_rows(&db, 1).await[0].purge_pending, 0);
         assert!(new_path.is_file());
         sqlx::query("PRAGMA synchronous=EXTRA").execute(&db).await.unwrap();
         fs::rename(&new_path, &backup_path).unwrap();
         fs::create_dir(&new_path).unwrap();
         assert!(matches!(apply(&db, &storage, 1, 2, TrashAction::Purge, purge_id,
-            "staff-session", &confirm.token).await, Err(PublishError::PurgePending)));
+            TrashConfirmation { scope: "staff-session", token: &confirm.token }).await, Err(PublishError::PurgePending)));
         let pending = trash_rows(&db, 1).await;
         assert_eq!(pending[0].purge_pending, 1);
         assert!(new_path.is_dir());
         assert!(matches!(preview(&db, 1, 1, TrashAction::Restore, purge_id, scope).await,
             Err(PublishError::Conflict)));
-        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Restore, purge_id, scope,
-            &old_restore.token).await, Err(PublishError::Conflict)));
+        assert!(matches!(apply(&db, &storage, 1, 1, TrashAction::Restore, purge_id,
+            TrashConfirmation { scope, token: &old_restore.token }).await, Err(PublishError::Conflict)));
         assert!(matches!(apply(&db, &storage, 1, 2, TrashAction::Purge, purge_id,
-            "staff-session", &confirm.token).await, Err(PublishError::Conflict)));
+            TrashConfirmation { scope: "staff-session", token: &confirm.token }).await, Err(PublishError::Conflict)));
         // Complete after correcting the filesystem issue. Exactly one
         // attachment revision even with a failed first attempt and retry.
         fs::remove_dir(&new_path).unwrap();
         fs::rename(&backup_path, &new_path).unwrap();
         let retry = preview(&db, 1, 2, TrashAction::Purge, purge_id, "staff-session").await.unwrap();
         assert!(retry.pending);
-        apply(&db, &storage, 1, 2, TrashAction::Purge, purge_id, "staff-session", &retry.token).await.unwrap();
+        apply(&db, &storage, 1, 2, TrashAction::Purge, purge_id,
+            TrashConfirmation { scope: "staff-session", token: &retry.token }).await.unwrap();
         assert!(!new_path.exists());
         assert!(trash_rows(&db, 1).await.is_empty());
         assert_eq!(storage.read(&original.storage_key, png(1).len() as i64).unwrap(), png(1));

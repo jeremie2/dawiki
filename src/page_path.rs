@@ -92,12 +92,8 @@ fn normalize_segment(raw_segment: &str) -> String {
     raw_segment
         .chars()
         .map(|character| {
-            if character.is_alphanumeric() {
+            if character.is_alphanumeric() || character == '-' || character == '_' {
                 character
-            } else if character == '-' || character == '_' {
-                character
-            } else if character.is_whitespace() {
-                '-'
             } else {
                 '-'
             }
@@ -110,23 +106,9 @@ fn normalize_segment(raw_segment: &str) -> String {
 pub fn page_title_from_path(page_path: &str) -> String {
     page_path
         .split('/')
-        .last()
+        .next_back()
         .unwrap_or("Pagina")
         .to_string()
-}
-
-pub fn breadcrumb_items_from_path(page_path: &str) -> Vec<(String, String)> {
-    let segments: Vec<&str> = page_path.split('/').collect();
-    let mut items = Vec::new();
-
-    for index in 0..segments.len() {
-        let path = segments[..=index].join("/");
-        let title = page_title_from_path(&path);
-
-        items.push((title, path));
-    }
-
-    items
 }
 
 #[cfg(test)]
@@ -193,12 +175,18 @@ mod tests {
     }
 
     #[test]
-    fn creates_breadcrumb_items() {
-        let breadcrumb = breadcrumb_items_from_path("Hardware/Video/Amd");
+    fn preserves_unicode_and_allowed_characters_in_normalized_paths() {
+        assert_eq!(
+            normalize_page_path("Hardware/--Unità_2!? USB--").unwrap(),
+            "Hardware/Unità_2---USB"
+        );
+        assert!(normalize_page_path("Hardware/!?").is_err());
+    }
 
-        assert_eq!(breadcrumb.len(), 3);
-        assert_eq!(breadcrumb[0].0, "Hardware");
-        assert_eq!(breadcrumb[1].0, "Video");
-        assert_eq!(breadcrumb[2].0, "Amd");
+    #[test]
+    fn title_extraction_preserves_empty_segments() {
+        assert_eq!(page_title_from_path("Hardware/"), "");
+        assert_eq!(page_title_from_path(""), "");
+        assert_eq!(page_title_from_path("Unità"), "Unità");
     }
 }

@@ -199,10 +199,8 @@ pub async fn view(
     if has_filters && form.page > 1 {
         context.insert("previous_url", &form.url(form.page - 1));
     }
-    if next {
-        if let Some(page) = form.page.checked_add(1) {
-            context.insert("next_url", &form.url(page));
-        }
+    if next && let Some(page) = form.page.checked_add(1) {
+        context.insert("next_url", &form.url(page));
     }
     render_template(&state.tera, "search.html", context)
 }

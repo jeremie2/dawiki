@@ -89,26 +89,25 @@ pub fn render_markdown(markdown: &str) -> Result<RenderedMarkdown, AppError> {
     heading_index = 0;
     while i < events.len() {
         let (event, range) = &events[i];
-        if matches!(event, Event::Start(Tag::Paragraph)) {
-            if !inserted_index && !toc_html.is_empty()
-                && index_level(&markdown[range.clone()]) == Some(max_level)
-            {
-                inserted_index = true;
-                let replacement = format!(r#"<details class="toc-container mobile-only-toc"><summary><strong>Indice</strong></summary>{toc_html}</details>"#);
-                output.push(Event::Html(replacement.into()));
-                i += 1;
-                while i < events.len() && !matches!(&events[i].0, Event::End(TagEnd::Paragraph)) { i += 1; }
-                i += 1;
-                continue;
-            }
+        if matches!(event, Event::Start(Tag::Paragraph))
+            && !inserted_index && !toc_html.is_empty()
+            && index_level(&markdown[range.clone()]) == Some(max_level)
+        {
+            inserted_index = true;
+            let replacement = format!(r#"<details class="toc-container mobile-only-toc"><summary><strong>Indice</strong></summary>{toc_html}</details>"#);
+            output.push(Event::Html(replacement.into()));
+            i += 1;
+            while i < events.len() && !matches!(&events[i].0, Event::End(TagEnd::Paragraph)) { i += 1; }
+            i += 1;
+            continue;
         }
-        if let Event::Start(Tag::Heading { level, classes, attrs, .. }) = event {
-            if (*level as u8) <= max_level {
-                output.push(Event::Start(Tag::Heading { level: *level, id: Some(format!("heading-paragraph-{heading_index}").into()), classes: classes.clone(), attrs: attrs.clone() }));
-                heading_index += 1;
-                i += 1;
-                continue;
-            }
+        if let Event::Start(Tag::Heading { level, classes, attrs, .. }) = event
+            && (*level as u8) <= max_level
+        {
+            output.push(Event::Start(Tag::Heading { level: *level, id: Some(format!("heading-paragraph-{heading_index}").into()), classes: classes.clone(), attrs: attrs.clone() }));
+            heading_index += 1;
+            i += 1;
+            continue;
         }
         output.push(event.clone());
         i += 1;
