@@ -14,8 +14,8 @@ use tokio::sync::Semaphore;
 
 use crate::{
     app_state::AppState,
-    attachment_publication::{self, ExpectedAttachment, PublishError},
-    attachment_trash::{self, TrashAction},
+    attachment_publication::{self, ExpectedAttachment, PublishError, ReplacementConfirmation},
+    attachment_trash::{self, TrashAction, TrashConfirmation},
     attachments,
     error::AppError,
     media_storage::{self, MediaStorage},
@@ -196,18 +196,24 @@ async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
         .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
 }
 
+#[derive(Default)]
+struct ListOptions {
+    uploaded: bool,
+    replaced: bool,
+    json_format: bool,
+    problem: Option<FormProblem>,
+    replacement: Option<Replacement>,
+    trash_notice: Option<TrashAction>,
+}
+
 async fn render_list(
     state: &AppState,
     storage: &MediaStorage,
     path: &str,
     headers: &HeaderMap,
-    notice: bool,
-    replaced: bool,
-    json_format: bool,
-    problem: Option<(StatusCode, &'static str)>,
-    replacement: Option<Replacement>,
-    trash_notice: Option<TrashAction>,
+    options: ListOptions,
 ) -> AppResult {
+    let ListOptions { uploaded, replaced, json_format, problem, replacement, trash_notice } = options;
     let page = owner(state, path).await?;
     let user = current_user(state, headers).await?;
     let mut can_upload = may_upload(&page, user.as_ref());
@@ -325,7 +331,7 @@ async fn render_list(
     context.insert("missing_attachments", &missing_items);
     context.insert("reference_index_complete", &reference_index_complete);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
-    context.insert("uploaded", &notice);
+    context.insert("uploaded", &uploaded);
     context.insert("replaced", &replaced);
     context.insert("trashed", &(trash_notice == Some(TrashAction::Trash)));
     context.insert("restored", &(trash_notice == Some(TrashAction::Restore)));
@@ -471,8 +477,13 @@ pub async fn show(
     let trash_notice = if query.trashed == Some(1) { Some(TrashAction::Trash) }
         else if query.restored == Some(1) { Some(TrashAction::Restore) }
         else if query.purged == Some(1) { Some(TrashAction::Purge) } else { None };
-    render_list(&state, &storage, &path, &headers, query.uploaded == Some(1),
-        query.replaced == Some(1), query.format.as_deref() == Some("json"), None, None, trash_notice).await
+    render_list(&state, &storage, &path, &headers, ListOptions {
+        uploaded: query.uploaded == Some(1),
+        replaced: query.replaced == Some(1),
+        json_format: query.format.as_deref() == Some("json"),
+        trash_notice,
+        ..ListOptions::default()
+    }).await
 }
 
 type FormProblem = (StatusCode, &'static str);
@@ -603,7 +614,10 @@ async fn upload_problem(
         let (status, message) = problem;
         return Ok(no_store((status, Json(serde_json::json!({ "message": message }))).into_response()));
     }
-    render_list(state, storage, path, headers, false, false, false, Some(problem), None, None).await
+    render_list(state, storage, path, headers, ListOptions {
+        problem: Some(problem),
+        ..ListOptions::default()
+    }).await
 }
 
 pub async fn upload(
@@ -655,7 +669,10 @@ pub async fn upload(
     let was_confirmed = confirmation.is_some();
     let upload_size_label = size_label(data.len() as u64);
     let expected = match confirmation {
-        Some(token) => ExpectedAttachment::Confirmed { token, session_scope: session_scope.clone() },
+        Some(token) => ExpectedAttachment::Confirmed(ReplacementConfirmation {
+            token,
+            session_scope: session_scope.clone(),
+        }),
         None => ExpectedAttachment::Empty,
     };
     match attachment_publication::publish(
@@ -696,8 +713,11 @@ pub async fn upload(
                             "replacement": replacement,
                         }))).into_response()));
                     }
-                    render_list(&state, &storage, &path, &headers, false, false, false,
-                        Some((StatusCode::CONFLICT, message)), Some(replacement), None).await
+                    render_list(&state, &storage, &path, &headers, ListOptions {
+                        problem: Some((StatusCode::CONFLICT, message)),
+                        replacement: Some(replacement),
+                        ..ListOptions::default()
+                    }).await
                 }
                 Err(error) => upload_problem(&state, &storage, &path, &headers, json_format,
                     publication_problem(error)).await,
@@ -743,6 +763,13 @@ fn trash_problem(error: PublishError) -> FormProblem {
     }
 }
 
+/// The requested management dialog, including whether the previous snapshot is stale.
+struct ManagementDialog {
+    action: TrashAction,
+    id: i64,
+    stale: bool,
+}
+
 async fn confirm_management(
     state: &AppState,
     storage: &MediaStorage,
@@ -750,10 +777,9 @@ async fn confirm_management(
     headers: &HeaderMap,
     page: &OwnerPage,
     user: &CurrentUser,
-    action: TrashAction,
-    id: i64,
-    stale: bool,
+    dialog: ManagementDialog,
 ) -> AppResult {
+    let ManagementDialog { action, id, stale } = dialog;
     let csrf = attachment_form_token(headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let scope = attachment_confirmation_scope(headers, page.id)
@@ -822,7 +848,11 @@ pub async fn manage_show(
     {
         return Ok(no_store((StatusCode::FORBIDDEN, "Non hai i permessi per gestire gli allegati.").into_response()));
     }
-    confirm_management(&state, &storage, &path, &headers, &page, &user, query.action, query.id, false).await
+    confirm_management(&state, &storage, &path, &headers, &page, &user, ManagementDialog {
+        action: query.action,
+        id: query.id,
+        stale: false,
+    }).await
 }
 
 pub async fn manage_apply(
@@ -849,7 +879,7 @@ pub async fn manage_apply(
     let scope = attachment_confirmation_scope(&headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     match attachment_trash::apply(&state.database, &storage, page.id, user.id,
-        form.action, form.id, &scope, &form.confirmation).await
+        form.action, form.id, TrashConfirmation { scope: &scope, token: &form.confirmation }).await
     {
         Ok(()) => {
             let notice = match form.action {
@@ -862,8 +892,11 @@ pub async fn manage_apply(
         Err(PublishError::Conflict) => {
             // If the target still exists, show the new snapshot and require a
             // fresh explicit submit. Otherwise return to the list with an error.
-            confirm_management(&state, &storage, &path, &headers, &page, &user,
-                form.action, form.id, true).await
+            confirm_management(&state, &storage, &path, &headers, &page, &user, ManagementDialog {
+                action: form.action,
+                id: form.id,
+                stale: true,
+            }).await
         }
         Err(error) => upload_problem(&state, &storage, &path, &headers, false, trash_problem(error)).await,
     }
@@ -952,7 +985,10 @@ pub async fn archive_manage_apply(
         return Ok(archive_problem((StatusCode::BAD_REQUEST, "Conferma non valida.")));
     }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
-    match attachment_trash::archive_apply(&state.database, &storage, user.id, form.action, form.id, &scope, &form.confirmation).await {
+    match attachment_trash::archive_apply(
+        &state.database, &storage, user.id, form.action, form.id,
+        TrashConfirmation { scope: &scope, token: &form.confirmation },
+    ).await {
         Ok(()) => Ok(archive_notice(match form.action {
             TrashAction::Trash => "trashed=1",
             TrashAction::Restore => "restored=1",
@@ -1024,7 +1060,10 @@ pub async fn archive_replace_apply(
         return Ok(archive_forbidden());
     }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
-    match attachment_publication::archive_publish(&state.database, &storage, id, user.id, &name, token, scope, data).await {
+    match attachment_publication::archive_publish(
+        &state.database, &storage, id, user.id, &name,
+        ReplacementConfirmation { token, session_scope: scope }, data,
+    ).await {
         Ok(file) => Ok(archive_notice(&format!("{}=1#allegato-{}", if file.replaced { "replaced" } else { "uploaded" }, file.id))),
         Err(PublishError::InvalidName) => Ok(archive_problem((StatusCode::BAD_REQUEST, "Utilizza un'immagine con lo stesso nome del file selezionato nell'archivio."))),
         Err(error) => Ok(archive_problem(publication_problem(error))),

@@ -243,7 +243,15 @@ pub async fn update_page(
         None => None,
     };
     revision_store::update_snapshot(
-        &mut tx, page_id, title.as_deref(), &payload.markdown, prepared.as_ref(), metadata.as_ref(), user.id, comment,
+        &mut tx, revision_store::SnapshotUpdate {
+            page_id,
+            title: title.as_deref(),
+            markdown: &payload.markdown,
+            prepared: prepared.as_ref(),
+            metadata: metadata.as_ref(),
+            author_id: user.id,
+            comment,
+        },
     ).await?;
     tx.commit().await?;
     Ok(Json(SavePageResponse { redirect_url: format!("/{path}") }).into_response())

@@ -348,7 +348,15 @@ pub async fn restore_revision(
         // The authorized historical source was read under the write guard.
         // A metadata-only restoration can reuse the existing valid cache.
         revision_store::update_snapshot(
-            &mut tx, id, Some(&title), &markdown, None, Some(&metadata), user.id, Some(comment),
+            &mut tx, revision_store::SnapshotUpdate {
+                page_id: id,
+                title: Some(&title),
+                markdown: &markdown,
+                prepared: None,
+                metadata: Some(&metadata),
+                author_id: user.id,
+                comment: Some(comment),
+            },
         ).await?;
     } else {
         let row = sqlx::query_as::<_, (i64, i64, bool)>(

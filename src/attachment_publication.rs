@@ -57,6 +57,13 @@ impl From<sqlx::Error> for PublishError {
     }
 }
 
+/// A submitted replacement token and the authenticated session scope it binds to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacementConfirmation {
+    pub token: String,
+    pub session_scope: String,
+}
+
 /// The confirmation must describe the file actually shown to the user.
 /// "Empty" allows the identity to be absent OR to have no active file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +74,7 @@ pub enum ExpectedAttachment {
         attachment_id: i64,
         active_storage_key: String,
     },
-    Confirmed {
-        token: String,
-        session_scope: String,
-    },
+    Confirmed(ReplacementConfirmation),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -367,7 +371,7 @@ async fn check_expected(
         ExpectedAttachment::Replace { attachment_id, active_storage_key }
             if current.is_some_and(|a| a.id == *attachment_id
                 && a.active_storage_key.as_ref() == Some(active_storage_key)) => Ok(()),
-        ExpectedAttachment::Confirmed { token, session_scope } => {
+        ExpectedAttachment::Confirmed(ReplacementConfirmation { token, session_scope }) => {
             let current = current.ok_or(PublishError::Conflict)?;
             let preview = preview_on(connection, current, session_scope).await?;
             if preview.token == *token { Ok(()) } else { Err(PublishError::Conflict) }
@@ -528,11 +532,11 @@ pub async fn publish(
 
 pub async fn archive_publish(
     database: &SqlitePool, storage: &MediaStorage, id: i64, actor_id: i64,
-    file_name: &str, token: String, session_scope: String, data: Vec<u8>,
+    file_name: &str, confirmation: ReplacementConfirmation, data: Vec<u8>,
 ) -> Result<PublishedAttachment, PublishError> {
     // No implicit creation nor unconfirmed upload in the archive.
     publish_target(database, storage, Target::Detached(id), actor_id, file_name,
-        ExpectedAttachment::Confirmed { token, session_scope }, data).await
+        ExpectedAttachment::Confirmed(confirmation), data).await
 }
 
 #[cfg(test)]
@@ -733,9 +737,9 @@ mod tests {
             .bind(RENDER_VERSION).execute(&db).await.unwrap();
         let preview = replacement_preview(&db, 1, 1, "x.png", "session-a").await.unwrap();
         assert!(preview.used_by.is_empty());
-        let confirmed = |token: &str, scope: &str| ExpectedAttachment::Confirmed {
+        let confirmed = |token: &str, scope: &str| ExpectedAttachment::Confirmed(ReplacementConfirmation {
             token: token.to_owned(), session_scope: scope.to_owned(),
-        };
+        });
         assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
             confirmed(&preview.token, "session-b"), png(2)).await, Err(PublishError::Conflict)));
 
@@ -830,7 +834,15 @@ mod tests {
         let mut tx = db.begin().await.unwrap();
         assert_eq!(edit_locks::consume_for_save(&mut tx, 1, 1, &lease.token, 1, "Owner").await.unwrap(), Some(1));
         let prepared = crate::render_cache::PreparedRender::new("Updated").unwrap();
-        assert!(revision_store::update_snapshot(&mut tx, 1, None, prepared.markdown(), Some(&prepared), None, 1, None).await.unwrap());
+        assert!(revision_store::update_snapshot(&mut tx, revision_store::SnapshotUpdate {
+            page_id: 1,
+            title: None,
+            markdown: prepared.markdown(),
+            prepared: Some(&prepared),
+            metadata: None,
+            author_id: 1,
+            comment: None,
+        }).await.unwrap());
         tx.commit().await.unwrap();
 
         let mut conn = db.acquire().await.unwrap();
