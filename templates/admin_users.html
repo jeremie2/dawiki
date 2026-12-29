@@ -42,7 +42,7 @@
                 <tbody>
                     {% for account in users %}
                     <tr>
-                        <td>{{ account.nickname }}</td>
+                        <td><a href="/~admin/utenti/{{ account.id }}">{{ account.nickname }}</a></td>
                         <td>{% if account.role == "admin" %}Admin{% elif account.role == "staff" %}Staff{% else %}Utente{% endif %}</td>
                         <td><time data-relative-date datetime="{{ account.created_at | replace(from=" ", to="T") }}Z" title="{{ account.created_at }} (UTC)">{{ account.created_at }} (UTC)</time></td>
                         <td>{% if account.last_login_at %}<time data-relative-date datetime="{{ account.last_login_at | replace(from=" ", to="T") }}Z" title="{{ account.last_login_at }} (UTC)">{{ account.last_login_at }} (UTC)</time>{% else %}Non registrato{% endif %}</td>

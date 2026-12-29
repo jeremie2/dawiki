@@ -102,6 +102,7 @@ async fn main() {
         .route("/~profilo", get(routes::auth::profile))
         .route("/~admin", get(routes::admin::dashboard))
         .route("/~admin/utenti", get(routes::admin::users))
+        .route("/~admin/utenti/{id}", get(routes::admin::user_detail))
         .route("/~logout", post(routes::auth::logout))
         .route("/~nuova", get(routes::pages::show_create_form))
         .route("/~nuova", post(routes::pages::create_page))

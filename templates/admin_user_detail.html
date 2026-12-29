@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}{{ account.nickname }} - Gestione utenti - DaWiki{% endblock title %}
+{% block page_title %}Utente: {{ account.nickname }}{% endblock page_title %}
+{% block breadcrumb %}<a href="/~admin">Amministrazione</a> / <a href="/~admin/utenti">Gestione utenti</a> / {{ account.nickname }}{% endblock breadcrumb %}
+{% block head %}
+<style>
+    .admin-account-details {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: 5px 16px;
+    }
+    .admin-account-details dd { margin: 0; overflow-wrap: anywhere; }
+    @media (max-width: 430px) {
+        .admin-account-details { grid-template-columns: 1fr; }
+        .admin-account-details dd { margin-bottom: 6px; }
+    }
+</style>
+{% endblock head %}
+{% block content %}
+<article class="wiki-content revision-list-page">
+    <section aria-label="Informazioni sull'account">
+        <h2>Account</h2>
+        <dl class="admin-account-details">
+            <dt><strong>Nickname</strong></dt><dd>{{ account.nickname }}</dd>
+            <dt><strong>ID utente</strong></dt><dd>{{ account.id }}</dd>
+            <dt><strong>Email</strong></dt><dd>{{ account.email }}</dd>
+            <dt><strong>Ruolo</strong></dt><dd>{% if account.role == "admin" %}Admin{% elif account.role == "staff" %}Staff{% else %}Utente{% endif %}</dd>
+            <dt><strong>Iscrizione</strong></dt><dd><time data-relative-date datetime="{{ account.created_at | replace(from=" ", to="T") }}Z" title="{{ account.created_at }} (UTC)">{{ account.created_at }} (UTC)</time></dd>
+            <dt><strong>Ultimo login</strong></dt><dd>{% if account.last_login_at %}<time data-relative-date datetime="{{ account.last_login_at | replace(from=" ", to="T") }}Z" title="{{ account.last_login_at }} (UTC)">{{ account.last_login_at }} (UTC)</time>{% else %}Non registrato{% endif %}</dd>
+            <dt><strong>Ultimo contributo</strong></dt><dd>{% if account.last_contribution %}<time data-relative-date datetime="{{ account.last_contribution | replace(from=" ", to="T") }}Z" title="{{ account.last_contribution }} (UTC)">{{ account.last_contribution }} (UTC)</time>{% else %}—{% endif %}</dd>
+            <dt><strong>Contributi</strong></dt><dd>{{ account.contributions }}</dd>
+        </dl>
+    </section>
+    <section class="wiki-search-results" aria-label="Cronologia dei contributi">
+        <h2>Cronologia dei contributi</h2>
+        {% if activities %}
+        <p>Contributi {{ first_result }}–{{ last_result }} di {{ account.contributions }}.</p>
+        <div class="recent-changes-table">
+            <table>
+                <thead>
+                    <tr><th>Data</th><th>Pagina</th><th>Tipo</th><th>Commento</th><th>Azioni</th></tr>
+                </thead>
+                <tbody>
+                    {% for activity in activities %}
+                    <tr>
+                        <td><time data-relative-date datetime="{{ activity.created_at | replace(from=" ", to="T") }}Z" title="{{ activity.created_at }} (UTC)">{{ activity.created_at }} (UTC)</time></td>
+                        <td><a href="{{ activity.page_url }}">{{ activity.path }}</a></td>
+                        <td>{{ activity.kind }}</td>
+                        <td>{{ activity.comment | default(value="—") }}</td>
+                        <td><a href="{{ activity.revision_url }}">Rev. {{ activity.revision_number }}</a>{% if activity.diff_url %} · <a href="{{ activity.diff_url }}">Diff</a>{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p>Nessun contributo presente nello storico.</p>
+        {% endif %}
+        {% if previous_url or next_url %}
+        <nav class="wiki-search-pagination" aria-label="Pagine dei contributi">
+            {% if previous_url %}<a href="{{ previous_url }}">« Precedenti</a>{% endif %}
+            {% if next_url %}<a href="{{ next_url }}">Successivi »</a>{% endif %}
+        </nav>
+        {% endif %}
+        <p>Lo storico comprende solo le revisioni ancora disponibili. I percorsi delle pagine sono quelli attuali.</p>
+    </section>
+</article>
+{% endblock content %}

@@ -2,14 +2,14 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{rejection::QueryRejection, Query, State},
+    extract::{rejection::QueryRejection, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
 use serde::{Deserialize, Serialize};
 use tera::Context;
 
-use crate::{app_state::AppState, error::AppError};
+use crate::{app_state::AppState, error::AppError, page_path::encoded_page_url};
 use super::{
     auth::{current_user, CurrentUser, UserRole},
     pages::{insert_navigation_context, render_template, AppResult},
@@ -44,7 +44,7 @@ const USERS_SQL: &str = "
         END AS sort_value
         FROM entries
     )
-    SELECT nickname, role, created_at, last_login_at, contributions, last_contribution
+    SELECT nickname, role, created_at, last_login_at, contributions, last_contribution, id
     FROM sortable
     ORDER BY CASE WHEN ?4 = 'asc' THEN sort_value END COLLATE NOCASE ASC NULLS LAST,
              CASE WHEN ?4 = 'desc' THEN sort_value END COLLATE NOCASE DESC NULLS LAST,
@@ -161,6 +161,7 @@ struct Column {
 
 #[derive(sqlx::FromRow, Serialize)]
 struct UserEntry {
+    id: i64,
     nickname: String,
     role: String,
     created_at: String,
@@ -215,9 +216,160 @@ async fn users_inner(state: &AppState, headers: &HeaderMap, form: Result<Query<U
     render_template(&state.tera, "admin_users.html", context)
 }
 
+// Fetch only the account metadata and revision summaries, never password
+// hashes, session tokens or full copies of the edited Markdown.
+const ACCOUNT_SQL: &str = "
+    SELECT u.id, u.nickname, u.email, u.role, u.created_at, u.last_login_at,
+           (SELECT COUNT(*) FROM page_revisions r WHERE r.author_id = u.id) AS contributions,
+           (SELECT MAX(r.created_at) FROM page_revisions r WHERE r.author_id = u.id) AS last_contribution
+    FROM users u WHERE u.id = ?1";
+
+const ACTIVITY_SQL: &str = "
+    SELECT p.path, r.revision_number, r.created_at, r.comment, r.revision_kind,
+           (SELECT MAX(prev.revision_number) FROM page_revisions prev
+            WHERE prev.page_id = r.page_id AND prev.revision_number < r.revision_number) AS previous_revision
+    FROM page_revisions r JOIN pages p ON p.id = r.page_id
+    WHERE r.author_id = ?1
+    ORDER BY r.created_at DESC, r.id DESC
+    LIMIT ?2 OFFSET ?3";
+
+#[derive(sqlx::FromRow, Serialize)]
+struct AccountDetail {
+    id: i64,
+    nickname: String,
+    email: String,
+    role: String,
+    created_at: String,
+    last_login_at: Option<String>,
+    contributions: i64,
+    last_contribution: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ActivityRow {
+    path: String,
+    revision_number: i64,
+    created_at: String,
+    comment: Option<String>,
+    revision_kind: String,
+    previous_revision: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct ActivityEntry {
+    path: String,
+    page_url: String,
+    revision_number: i64,
+    created_at: String,
+    comment: Option<String>,
+    kind: &'static str,
+    revision_url: String,
+    diff_url: Option<String>,
+}
+
+impl From<ActivityRow> for ActivityEntry {
+    fn from(row: ActivityRow) -> Self {
+        // Resolve via the current canonical path of the stable page ID,
+        // including Unicode paths and pages renamed since the contribution.
+        let page_url = encoded_page_url(&row.path);
+        let revision_url = format!("/~revisione/{}{page_url}", row.revision_number);
+        let diff_url = row.previous_revision.map(|old| {
+            format!("/~diff{page_url}?old={old}&new={}", row.revision_number)
+        });
+        let kind = match row.revision_kind.as_str() {
+            "content" if row.revision_number == 1 => "Creazione pagina",
+            "content" => "Modifica contenuto",
+            "attachment" => "Allegati",
+            "trash" => "Pagina cestinata",
+            "restore" => "Pagina ripristinata dal cestino",
+            "rename" => "Pagina rinominata",
+            _ => "Altra revisione",
+        };
+        Self {
+            path: row.path, page_url, revision_number: row.revision_number,
+            created_at: row.created_at, comment: row.comment, kind, revision_url, diff_url,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ActivityQuery {
+    #[serde(default = "first_page")]
+    page: u32,
+}
+
+fn first_page() -> u32 { 1 }
+
+pub async fn user_detail(
+    State(state): State<Arc<AppState>>, Path(id): Path<i64>, headers: HeaderMap,
+    form: Result<Query<ActivityQuery>, QueryRejection>,
+) -> Response {
+    private_response(user_detail_inner(&state, &headers, id, form).await)
+}
+
+async fn user_detail_inner(
+    state: &AppState, headers: &HeaderMap, id: i64,
+    form: Result<Query<ActivityQuery>, QueryRejection>,
+) -> AppResult {
+    let user = match require_admin(state, headers).await? {
+        AdminAccess::Allowed(user) => user,
+        AdminAccess::Denied(response) => return Ok(response),
+    };
+    let Query(form) = form.map_err(|_| AppError::BadRequest("Pagina delle attività non valida.".into()))?;
+    if form.page == 0 {
+        return Err(AppError::BadRequest("Pagina delle attività non valida.".into()));
+    }
+    // Same read snapshot for the account summary and revision list.
+    let mut tx = state.database.begin().await?;
+    let account = sqlx::query_as::<_, AccountDetail>(ACCOUNT_SQL)
+        .bind(id).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::NotFound("Utente non trovato.".into()))?;
+    let offset = i64::from(form.page - 1) * PAGE_SIZE;
+    if form.page > 1 && offset >= account.contributions {
+        return Err(AppError::NotFound("Pagina delle attività non disponibile.".into()));
+    }
+    let rows = sqlx::query_as::<_, ActivityRow>(ACTIVITY_SQL)
+        .bind(id).bind(PAGE_SIZE).bind(offset).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let activities: Vec<ActivityEntry> = rows.into_iter().map(ActivityEntry::from).collect();
+
+    let page_url = |page: u32| format!("{USERS_PATH}/{id}?page={page}");
+    let previous_url = (form.page > 1).then(|| page_url(form.page - 1));
+    let next_url = (offset + PAGE_SIZE < account.contributions && form.page < u32::MAX)
+        .then(|| page_url(form.page + 1));
+    let mut context = context(&user);
+    context.insert("account", &account);
+    context.insert("activities", &activities);
+    context.insert("first_result", &(offset + 1));
+    context.insert("last_result", &(offset + activities.len() as i64));
+    context.insert("previous_url", &previous_url);
+    context.insert("next_url", &next_url);
+    render_template(&state.tera, "admin_user_detail.html", context)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_links_use_canonical_encoded_path_and_actual_predecessor() {
+        let row = ActivityRow {
+            path: "Guide/Unità".into(), revision_number: 4,
+            created_at: "2026-12-29 12:00:00".into(), comment: None,
+            revision_kind: "attachment".into(), previous_revision: Some(2),
+        };
+        let activity = ActivityEntry::from(row);
+        assert_eq!(activity.page_url, "/Guide/Unit%C3%A0");
+        assert_eq!(activity.revision_url, "/~revisione/4/Guide/Unit%C3%A0");
+        assert_eq!(activity.diff_url.as_deref(), Some("/~diff/Guide/Unit%C3%A0?old=2&new=4"));
+        assert_eq!(activity.kind, "Allegati");
+        let first = ActivityEntry::from(ActivityRow {
+            path: "Guide".into(), revision_number: 1, created_at: String::new(),
+            comment: None, revision_kind: "content".into(), previous_revision: None,
+        });
+        assert!(first.diff_url.is_none());
+        assert_eq!(first.kind, "Creazione pagina");
+    }
 
     #[test]
     fn only_known_sort_keys_are_allowed() {

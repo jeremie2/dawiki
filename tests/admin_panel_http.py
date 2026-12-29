@@ -27,7 +27,7 @@ def directory(**params):
 
 
 def nicknames(body):
-    return re.findall(r"<tr>\s*<td>([^<]+)</td>", body)
+    return re.findall(r'<tr>\s*<td><a href="/~admin/utenti/\d+">([^<]+)</a></td>', body)
 
 
 def case(db, _storage):

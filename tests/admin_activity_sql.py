@@ -58,8 +58,8 @@ def main():
         # and handles inactive users and literal wildcard characters.
         rows = directory(db)
         assert [row[0] for row in rows] == ["a_b", "alpha", "Beta"]
-        assert rows[0][3:] == (None, 0, None)
-        assert rows[2][4:] == (2, "2026-01-05 00:00:00")
+        assert rows[0][3:] == (None, 0, None, 3)
+        assert rows[2][4:] == (2, "2026-01-05 00:00:00", 1)
         assert [row[0] for row in directory(db, "ALP")] == ["alpha"]
         assert [row[0] for row in directory(db, "_")] == ["a_b"]
         assert directory(db, "%") == []
@@ -95,7 +95,7 @@ def main():
             VALUES(1,?,'Guide','text',2)""", [(n,) for n in range(5, 15)])
         assert [row[0] for row in directory(db, sort="count", direction="DESC")[:2]] == ["alpha", "Beta"]
         db.execute("DELETE FROM pages WHERE id=1")
-        assert directory(db, "Beta")[0][4:] == (0, None)
+        assert directory(db, "Beta")[0][4:] == (0, None, 1)
         db.commit()
         assert_integrity(db)
         print("PASS: stable pagination, filtered total, deleted-page revisions are no longer counted")
