@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod admin;
 pub mod pages;
 pub mod editing;
 pub mod media;

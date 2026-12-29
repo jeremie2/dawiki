@@ -202,6 +202,24 @@ pub(super) async fn category_staff_session(
     ).bind(actor).bind(token_hash(token)).fetch_one(connection).await
 }
 
+/// Role-change token scoped to the session, target account and displayed role.
+pub(super) fn admin_role_form_token(headers: &HeaderMap, target_id: i64, old_role: &str) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-role:{target_id}:{old_role}:{token}")))
+}
+
+const ADMIN_SESSION_SQL: &str = "
+    SELECT EXISTS(SELECT 1 FROM users u JOIN user_sessions s ON s.user_id=u.id
+        WHERE u.id=? AND s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.role='admin')";
+
+/// Re-check authorization under the same write guard as the mutation.
+pub(super) async fn admin_live_session(
+    connection: &mut sqlx::SqliteConnection, headers: &HeaderMap, actor: i64,
+) -> Result<bool, sqlx::Error> {
+    let Some(token) = session_token(headers) else { return Ok(false); };
+    sqlx::query_scalar(ADMIN_SESSION_SQL)
+        .bind(actor).bind(token_hash(token)).fetch_one(connection).await
+}
+
 /// Upload tokens are scoped to both the session and the page identity.
 pub fn attachment_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("attachments:{page_id}:{token}")))
@@ -272,14 +290,21 @@ pub async fn login(
     OsRng.fill_bytes(&mut bytes);
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
 
+    // Record a successful login together with the session, not on page views.
+    let mut tx = state.database.begin().await?;
     sqlx::query(
         "INSERT INTO user_sessions (user_id, token_hash, expires_at)
          VALUES (?, ?, datetime('now', '+7 days'))",
     )
     .bind(user_id)
     .bind(token_hash(&token))
-    .execute(&state.database)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     let cookie = format!(
         "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800"
