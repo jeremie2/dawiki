@@ -1,8 +1,8 @@
-//! Administrator-only service pages and read-only user directory.
+//! Administrator-only user directory, role changes and administrative log.
 use std::sync::Arc;
 
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
+    extract::{rejection::{FormRejection, QueryRejection}, Form, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
@@ -11,12 +11,13 @@ use tera::Context;
 
 use crate::{app_state::AppState, error::AppError, page_path::encoded_page_url};
 use super::{
-    auth::{current_user, CurrentUser, UserRole},
+    auth::{admin_live_session, admin_role_form_token, current_user, CurrentUser, UserRole},
     pages::{insert_navigation_context, render_template, AppResult},
     redirects::no_store,
 };
 
 const USERS_PATH: &str = "/~admin/utenti";
+const LOG_PATH: &str = "/~admin/registro";
 const PAGE_SIZE: i64 = 50;
 const COUNT_SQL: &str = "
     SELECT COUNT(*) FROM users u
@@ -338,6 +339,12 @@ async fn user_detail_inner(
     let next_url = (offset + PAGE_SIZE < account.contributions && form.page < u32::MAX)
         .then(|| page_url(form.page + 1));
     let mut context = context(&user);
+    // Do not offer a mutation form for admin accounts, including oneself.
+    if account.id != user.id && matches!(account.role.as_str(), "user" | "staff") {
+        let csrf = admin_role_form_token(headers, account.id, &account.role)
+            .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+        context.insert("role_csrf", &csrf);
+    }
     context.insert("account", &account);
     context.insert("activities", &activities);
     context.insert("first_result", &(offset + 1));
@@ -347,9 +354,178 @@ async fn user_detail_inner(
     render_template(&state.tera, "admin_user_detail.html", context)
 }
 
+const TARGET_ROLE_SQL: &str = "SELECT role FROM users WHERE id = ?";
+const UPDATE_ROLE_SQL: &str = "
+    UPDATE users SET role=?1 WHERE id=?2 AND role=?3 AND id<>?4
+        AND role IN ('user','staff') AND ?1 IN ('user','staff') AND role<>?1";
+const INSERT_ROLE_LOG_SQL: &str = "
+    INSERT INTO admin_role_changes(actor_id,target_id,old_role,new_role,reason)
+    VALUES(?,?,?,?,?)";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleChangeForm {
+    expected_role: String,
+    new_role: String,
+    csrf: String,
+    #[serde(default)]
+    reason: String,
+}
+
+fn allowed_transition(old: &str, new: &str) -> bool {
+    matches!((old, new), ("user", "staff") | ("staff", "user"))
+}
+
+fn normalize_reason(reason: &str) -> Result<Option<&str>, AppError> {
+    let reason = reason.trim();
+    if reason.encode_utf16().count() > 250
+        || reason.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(AppError::BadRequest("La motivazione deve essere su una sola riga e non superare 250 caratteri.".into()));
+    }
+    Ok((!reason.is_empty()).then_some(reason))
+}
+
+fn forbidden_role_change() -> Response {
+    (StatusCode::FORBIDDEN, "Modifica del ruolo non consentita.").into_response()
+}
+
+pub async fn change_role(
+    State(state): State<Arc<AppState>>, Path(id): Path<i64>, headers: HeaderMap,
+    form: Result<Form<RoleChangeForm>, FormRejection>,
+) -> Response {
+    private_response(change_role_inner(&state, &headers, id, form).await)
+}
+
+async fn change_role_inner(
+    state: &AppState, headers: &HeaderMap, id: i64,
+    form: Result<Form<RoleChangeForm>, FormRejection>,
+) -> AppResult {
+    let Some(actor) = current_user(state, headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if actor.role != UserRole::Admin || actor.id == id {
+        return Ok(forbidden_role_change());
+    }
+    let Form(form) = form.map_err(|_| AppError::BadRequest("Modulo di cambio ruolo non valido.".into()))?;
+    if !allowed_transition(&form.expected_role, &form.new_role)
+        || admin_role_form_token(headers, id, &form.expected_role).as_deref() != Some(form.csrf.as_str())
+    {
+        return Ok(forbidden_role_change());
+    }
+    let reason = normalize_reason(&form.reason)?;
+
+    // Serialize role writes and check both the live actor session and the
+    // target's current role under the SQLite write guard.
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !admin_live_session(&mut tx, headers, actor.id).await? {
+        return Ok(forbidden_role_change());
+    }
+    let current_role: String = sqlx::query_scalar(TARGET_ROLE_SQL)
+        .bind(id).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::NotFound("Utente non trovato.".into()))?;
+    if current_role == "admin" {
+        return Ok(forbidden_role_change());
+    }
+    if current_role != form.expected_role {
+        return Ok((StatusCode::CONFLICT, "Il ruolo è cambiato nel frattempo. Riapri la scheda utente.").into_response());
+    }
+    let updated = sqlx::query(UPDATE_ROLE_SQL)
+        .bind(&form.new_role).bind(id).bind(&form.expected_role).bind(actor.id)
+        .execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Ok((StatusCode::CONFLICT, "Il ruolo non è stato modificato. Riapri la scheda utente.").into_response());
+    }
+    sqlx::query(INSERT_ROLE_LOG_SQL)
+        .bind(actor.id).bind(id).bind(&current_role).bind(&form.new_role).bind(reason)
+        .execute(&mut *tx).await?;
+    // The change and its log entry either both persist or both roll back.
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("{USERS_PATH}/{id}")).into_response())
+}
+
+const LOG_COUNT_SQL: &str = "SELECT COUNT(*) FROM admin_role_changes";
+const LOG_SQL: &str = "
+    SELECT l.actor_id, a.nickname AS actor, l.target_id, t.nickname AS target,
+           l.old_role, l.new_role, l.reason, l.created_at
+    FROM admin_role_changes l
+    JOIN users a ON a.id=l.actor_id JOIN users t ON t.id=l.target_id
+    ORDER BY l.created_at DESC, l.id DESC
+    LIMIT ?1 OFFSET ?2";
+
+#[derive(sqlx::FromRow, Serialize)]
+struct RoleLogEntry {
+    actor_id: i64,
+    actor: String,
+    target_id: i64,
+    target: String,
+    old_role: String,
+    new_role: String,
+    reason: Option<String>,
+    created_at: String,
+}
+
+pub async fn role_log(
+    State(state): State<Arc<AppState>>, headers: HeaderMap,
+    form: Result<Query<ActivityQuery>, QueryRejection>,
+) -> Response {
+    private_response(role_log_inner(&state, &headers, form).await)
+}
+
+async fn role_log_inner(
+    state: &AppState, headers: &HeaderMap, form: Result<Query<ActivityQuery>, QueryRejection>,
+) -> AppResult {
+    let user = match require_admin(state, headers).await? {
+        AdminAccess::Allowed(user) => user,
+        AdminAccess::Denied(response) => return Ok(response),
+    };
+    let Query(form) = form.map_err(|_| AppError::BadRequest("Pagina del registro non valida.".into()))?;
+    if form.page == 0 {
+        return Err(AppError::BadRequest("Pagina del registro non valida.".into()));
+    }
+    let mut tx = state.database.begin().await?;
+    let total: i64 = sqlx::query_scalar(LOG_COUNT_SQL).fetch_one(&mut *tx).await?;
+    let offset = i64::from(form.page - 1) * PAGE_SIZE;
+    if form.page > 1 && offset >= total {
+        return Err(AppError::NotFound("Pagina del registro non disponibile.".into()));
+    }
+    let entries = sqlx::query_as::<_, RoleLogEntry>(LOG_SQL)
+        .bind(PAGE_SIZE).bind(offset).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let page_url = |page: u32| format!("{LOG_PATH}?page={page}");
+    let previous_url = (form.page > 1).then(|| page_url(form.page - 1));
+    let next_url = (offset + PAGE_SIZE < total && form.page < u32::MAX)
+        .then(|| page_url(form.page + 1));
+    let mut context = context(&user);
+    context.insert("entries", &entries);
+    context.insert("total", &total);
+    context.insert("first_result", &(offset + 1));
+    context.insert("last_result", &(offset + entries.len() as i64));
+    context.insert("previous_url", &previous_url);
+    context.insert("next_url", &next_url);
+    render_template(&state.tera, "admin_role_log.html", context)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_staff_transitions_and_bounded_plain_text_reasons() {
+        for old in ["user", "staff", "admin", "invalid"] {
+            for new in ["user", "staff", "admin", "invalid"] {
+                assert_eq!(allowed_transition(old, new),
+                    (old == "user" && new == "staff") || (old == "staff" && new == "user"));
+            }
+        }
+        assert_eq!(normalize_reason("  ").unwrap(), None);
+        assert_eq!(normalize_reason("  Prova  ").unwrap(), Some("Prova"));
+        assert!(normalize_reason(&"a".repeat(250)).is_ok());
+        assert!(normalize_reason(&"a".repeat(251)).is_err());
+        assert!(normalize_reason("prima\ndopo").is_err());
+        assert!(normalize_reason("prima\u{2028}dopo").is_err());
+        assert!(normalize_reason(&"🦀".repeat(126)).is_err());
+    }
 
     #[test]
     fn activity_links_use_canonical_encoded_path_and_actual_predecessor() {

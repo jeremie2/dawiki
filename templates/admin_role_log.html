@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Registro amministrativo - DaWiki{% endblock title %}
+{% block page_title %}Registro amministrativo{% endblock page_title %}
+{% block breadcrumb %}<a href="/~admin">Amministrazione</a> / Registro amministrativo{% endblock breadcrumb %}
+{% block content %}
+<article class="wiki-content revision-list-page">
+    {% if entries %}
+    <p>Interventi {{ first_result }}–{{ last_result }} di {{ total }}.</p>
+    <div class="recent-changes-table">
+        <table>
+            <thead>
+                <tr><th>Data</th><th>Amministratore</th><th>Utente</th><th>Azione</th><th>Motivazione</th></tr>
+            </thead>
+            <tbody>
+                {% for entry in entries %}
+                <tr>
+                    <td><time data-relative-date datetime="{{ entry.created_at | replace(from=" ", to="T") }}Z" title="{{ entry.created_at }} (UTC)">{{ entry.created_at }} (UTC)</time></td>
+                    <td><a href="/~admin/utenti/{{ entry.actor_id }}">{{ entry.actor }}</a></td>
+                    <td><a href="/~admin/utenti/{{ entry.target_id }}">{{ entry.target }}</a></td>
+                    <td>{% if entry.new_role == "staff" %}Promozione: Utente → Staff{% else %}Retrocessione: Staff → Utente{% endif %}</td>
+                    <td>{{ entry.reason | default(value="—") }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Nessun intervento amministrativo registrato.</p>
+    {% endif %}
+    {% if previous_url or next_url %}
+    <nav class="wiki-search-pagination" aria-label="Pagine del registro amministrativo">
+        {% if previous_url %}<a href="{{ previous_url }}">« Precedenti</a>{% endif %}
+        {% if next_url %}<a href="{{ next_url }}">Successivi »</a>{% endif %}
+    </nav>
+    {% endif %}
+</article>
+{% endblock content %}

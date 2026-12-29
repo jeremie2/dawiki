@@ -31,6 +31,21 @@
             <dt><strong>Contributi</strong></dt><dd>{{ account.contributions }}</dd>
         </dl>
     </section>
+    {% if role_csrf %}
+    <section class="revision-notice restore-panel page-management-panel">
+        <h2>Cambio di ruolo</h2>
+        <form method="post" action="/~admin/utenti/{{ account.id }}/ruolo">
+            <input type="hidden" name="csrf" value="{{ role_csrf }}">
+            <input type="hidden" name="expected_role" value="{{ account.role }}">
+            <input type="hidden" name="new_role" value="{% if account.role == "user" %}staff{% else %}user{% endif %}">
+            <label for="role-reason">Motivazione (facoltativa)</label>
+            <input id="role-reason" name="reason" maxlength="250">
+            <div class="restore-actions">
+                <button type="submit" class="diff-submit">{% if account.role == "user" %}Promuovi a staff{% else %}Retrocedi a utente{% endif %}</button>
+            </div>
+        </form>
+    </section>
+    {% endif %}
     <section class="wiki-search-results" aria-label="Cronologia dei contributi">
         <h2>Cronologia dei contributi</h2>
         {% if activities %}
