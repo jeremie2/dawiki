@@ -272,14 +272,21 @@ pub async fn login(
     OsRng.fill_bytes(&mut bytes);
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
 
+    // Record a successful login together with the session, not on page views.
+    let mut tx = state.database.begin().await?;
     sqlx::query(
         "INSERT INTO user_sessions (user_id, token_hash, expires_at)
          VALUES (?, ?, datetime('now', '+7 days'))",
     )
     .bind(user_id)
     .bind(token_hash(&token))
-    .execute(&state.database)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     let cookie = format!(
         "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800"

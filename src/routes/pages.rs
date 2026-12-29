@@ -884,6 +884,7 @@ mod breadcrumb_tests {
 /// Adds session-dependent navigation data to a Tera context.
 pub fn insert_navigation_context(context: &mut Context, user: Option<&crate::routes::auth::CurrentUser>) {
     context.insert("authenticated", &user.is_some());
+    context.insert("can_manage_users", &user.is_some_and(|u| u.role == UserRole::Admin));
     context.insert("can_manage_redirects", &user.is_some_and(|u| can_edit_protected(u.role)));
     context.insert("can_manage_archive", &user.is_some_and(|u| can_edit_protected(u.role)));
     context.insert("can_manage_categories", &user.is_some_and(|u| can_edit_protected(u.role)));

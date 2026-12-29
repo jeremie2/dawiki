@@ -30,6 +30,7 @@
             {% if authenticated %}
                 <a href="{{ personal_page_url }}">{{ current_nickname }}</a>
                 <a href="/~profilo">Impostazioni</a>
+                {% if can_manage_users %}<a href="/~admin">Amministrazione</a>{% endif %}
                 <form class="nav-logout" method="post" action="/~logout">
                     <button type="submit" class="nav-text-link">Esci</button>
                 </form>

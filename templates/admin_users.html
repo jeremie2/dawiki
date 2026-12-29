@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Gestione utenti - DaWiki{% endblock title %}
+{% block page_title %}Gestione utenti{% endblock page_title %}
+{% block breadcrumb %}<a href="/~admin">Amministrazione</a> / Gestione utenti{% endblock breadcrumb %}
+{% block content %}
+<article class="wiki-content revision-list-page">
+    <form class="wiki-search-form" method="get" action="/~admin/utenti">
+        <div class="wiki-search-field">
+            <label for="user-query">Nickname</label>
+            <input id="user-query" type="search" name="q" value="{{ q }}" maxlength="40" placeholder="Cerca nickname">
+        </div>
+        <div class="wiki-search-field">
+            <label for="user-role">Ruolo</label>
+            <select id="user-role" name="role">
+                <option value="">Tutti i ruoli</option>
+                <option value="user"{% if role_filter == "user" %} selected{% endif %}>Utente</option>
+                <option value="staff"{% if role_filter == "staff" %} selected{% endif %}>Staff</option>
+                <option value="admin"{% if role_filter == "admin" %} selected{% endif %}>Admin</option>
+            </select>
+        </div>
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="direction" value="{{ direction }}">
+        <div class="wiki-search-actions">
+            <button type="submit">Cerca</button>
+            <a href="/~admin/utenti">Azzera</a>
+        </div>
+    </form>
+    <section class="wiki-search-results" aria-label="Utenti registrati">
+        {% if users %}
+        <p>Utenti {{ first_result }}–{{ last_result }} di {{ total }}.</p>
+        <div class="recent-changes-table">
+            <table>
+                <thead>
+                    <tr>
+                    {% for column in columns %}
+                        <th{% if column.aria_sort != "none" %} aria-sort="{{ column.aria_sort }}"{% endif %}>
+                            <a href="{{ column.href }}">{{ column.label }}{% if column.aria_sort == "ascending" %} ↑{% elif column.aria_sort == "descending" %} ↓{% endif %}</a>
+                        </th>
+                    {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for account in users %}
+                    <tr>
+                        <td>{{ account.nickname }}</td>
+                        <td>{% if account.role == "admin" %}Admin{% elif account.role == "staff" %}Staff{% else %}Utente{% endif %}</td>
+                        <td><time data-relative-date datetime="{{ account.created_at | replace(from=" ", to="T") }}Z" title="{{ account.created_at }} (UTC)">{{ account.created_at }} (UTC)</time></td>
+                        <td>{% if account.last_login_at %}<time data-relative-date datetime="{{ account.last_login_at | replace(from=" ", to="T") }}Z" title="{{ account.last_login_at }} (UTC)">{{ account.last_login_at }} (UTC)</time>{% else %}Non registrato{% endif %}</td>
+                        <td>{% if account.last_contribution %}<time data-relative-date datetime="{{ account.last_contribution | replace(from=" ", to="T") }}Z" title="{{ account.last_contribution }} (UTC)">{{ account.last_contribution }} (UTC)</time>{% else %}—{% endif %}</td>
+                        <td>{{ account.contributions }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p>I contributi comprendono tutte le revisioni ancora presenti nello storico, incluse le operazioni sugli allegati e sulle pagine.</p>
+        {% else %}
+        <p>Nessun utente trovato.</p>
+        {% endif %}
+        {% if previous_url or next_url %}
+        <nav class="wiki-search-pagination" aria-label="Pagine dei risultati">
+            {% if previous_url %}<a href="{{ previous_url }}">« Precedenti</a>{% endif %}
+            {% if next_url %}<a href="{{ next_url }}">Successivi »</a>{% endif %}
+        </nav>
+        {% endif %}
+    </section>
+</article>
+{% endblock content %}
