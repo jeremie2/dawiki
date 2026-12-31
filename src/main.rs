@@ -10,6 +10,8 @@ mod error;
 mod html_sanitizer;
 mod markdown;
 mod media_storage;
+#[allow(dead_code)] // Policy readers are wired into the routes in the next moderation steps.
+mod moderation;
 mod page_metadata;
 mod page_categories;
 mod page_path;
