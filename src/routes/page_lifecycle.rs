@@ -13,7 +13,7 @@ use tera::Context;
 
 use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path, revision_store};
 use super::{
-    auth::{current_user, lifecycle_form_token},
+    auth::{contribution_session, current_user, lifecycle_form_token},
     pages::{can_edit_protected, insert_navigation_context, normalize_revision_comment, page_view_context, render_template, AppResult},
 };
 
@@ -160,6 +160,9 @@ pub async fn apply(
     }
     let trash = form.action == LifecycleAction::Trash;
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(forbidden());
+    }
     // The role may have changed since current_user() or the confirmation GET.
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND role IN ('staff', 'admin'))",

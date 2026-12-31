@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use serde::Deserialize;
 use tera::Context;
 
-use crate::{app_state::AppState, error::AppError};
+use crate::{app_state::AppState, error::AppError, moderation::{self, SessionActor}};
 use crate::routes::pages::insert_navigation_context;
 
 /// Fields submitted by the local registration form.
@@ -144,6 +144,29 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
     })
 }
 
+/// Bind a service-layer write to the exact cookie, not an actor ID alone.
+pub(super) fn session_actor(headers: &HeaderMap, user_id: i64) -> Result<SessionActor, AppError> {
+    session_token(headers).map(|token| SessionActor::new(user_id, token_hash(token)))
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))
+}
+
+/// Check under BEGIN IMMEDIATE; combines the live session and global policy.
+pub(super) async fn contribution_session(
+    connection: &mut sqlx::SqliteConnection, headers: &HeaderMap, user_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let Some(token) = session_token(headers) else { return Ok(false); };
+    SessionActor::new(user_id, token_hash(token)).can_contribute(connection).await
+}
+
+pub(super) fn contribution_forbidden() -> Response {
+    (StatusCode::FORBIDDEN, "Sessione o permessi di contribuzione non validi.").into_response()
+}
+
+/// Token scoped to a sanction form and its displayed version.
+pub(super) fn moderation_form_token(headers: &HeaderMap, target_id: i64, version: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-moderation:{target_id}:{version}:{token}")))
+}
+
 /// Derives a form token distinct from the stored session hash.
 pub fn restore_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("restore:{token}")))
@@ -209,7 +232,8 @@ pub(super) fn admin_role_form_token(headers: &HeaderMap, target_id: i64, old_rol
 
 const ADMIN_SESSION_SQL: &str = "
     SELECT EXISTS(SELECT 1 FROM users u JOIN user_sessions s ON s.user_id=u.id
-        WHERE u.id=? AND s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.role='admin')";
+        JOIN user_moderation_policy p ON p.user_id=u.id
+        WHERE u.id=? AND s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.role='admin' AND p.can_contribute=1)";
 
 /// Re-check authorization under the same write guard as the mutation.
 pub(super) async fn admin_live_session(
@@ -241,7 +265,8 @@ pub async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Optio
     let user = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT u.id, u.nickname, u.role FROM users u
          JOIN user_sessions s ON s.user_id = u.id
-         WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP",
+         JOIN user_moderation_policy p ON p.user_id=u.id
+         WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP AND p.can_login=1",
     )
     .bind(token_hash(token))
     .fetch_optional(&state.database)
@@ -291,7 +316,20 @@ pub async fn login(
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
 
     // Record a successful login together with the session, not on page views.
-    let mut tx = state.database.begin().await?;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(policy) = moderation::account_policy(&mut tx, user_id).await? else {
+        return Err(AppError::BadRequest("Email o password non corretti.".into()));
+    };
+    if !policy.can_login {
+        let message = if policy.effective_state == "suspended" {
+            format!("Account sospeso fino al {} (UTC).", policy.suspended_until.as_deref().unwrap_or("—"))
+        } else {
+            "Account bloccato a tempo indeterminato.".into()
+        };
+        let mut response = (StatusCode::FORBIDDEN, message).into_response();
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Ok(response);
+    }
     sqlx::query(
         "INSERT INTO user_sessions (user_id, token_hash, expires_at)
          VALUES (?, ?, datetime('now', '+7 days'))",

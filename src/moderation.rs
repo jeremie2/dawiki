@@ -1,5 +1,5 @@
 //! Read the current moderation policy from SQLite, independently of the login
-//! provider. These helpers are deliberately not connected to routes yet.
+//! provider. The same policy is checked in authenticated write transactions.
 //! Page ACLs, CSRF, the required role and edit leases remain separate checks.
 
 use sqlx::SqliteConnection;
@@ -11,7 +11,7 @@ pub struct SitePolicy {
     pub registration_allowed: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct AccountPolicy {
     pub user_id: i64,
     pub role: String,
@@ -64,6 +64,44 @@ pub async fn live_session_policy(
 ) -> Result<Option<AccountPolicy>, sqlx::Error> {
     sqlx::query_as::<_, AccountPolicy>(LIVE_SESSION_POLICY_SQL)
         .bind(user_id).bind(token_hash).fetch_optional(connection).await
+}
+
+/// The exact presented session, not merely an actor ID. Constructed from
+/// the authenticated request; never accept the hash from form parameters.
+#[derive(Clone)]
+pub(crate) struct SessionActor {
+    pub user_id: i64,
+    token_hash: String,
+}
+
+impl SessionActor {
+    pub(crate) fn new(user_id: i64, token_hash: String) -> Self {
+        Self { user_id, token_hash }
+    }
+
+    /// A valid session may release its own lease even in read-only mode.
+    pub(crate) async fn is_live(&self, connection: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+        Ok(live_session_policy(connection, self.user_id, &self.token_hash).await?.is_some())
+    }
+
+    /// Call under the same write guard as the operation.
+    pub(crate) async fn can_contribute(&self, connection: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+        Ok(live_session_policy(connection, self.user_id, &self.token_hash)
+            .await?.is_some_and(|policy| policy.can_contribute))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_actor(user_id: i64) -> SessionActor {
+    SessionActor::new(user_id, format!("test-session-{user_id}"))
+}
+
+#[cfg(test)]
+pub(crate) async fn seed_test_sessions(db: &sqlx::SqlitePool) {
+    for id in sqlx::query_scalar::<_, i64>("SELECT id FROM users").fetch_all(db).await.unwrap() {
+        sqlx::query("INSERT INTO user_sessions(user_id,token_hash,expires_at) VALUES(?,?,datetime('now','+1 day'))")
+            .bind(id).bind(format!("test-session-{id}")).execute(db).await.unwrap();
+    }
 }
 
 #[cfg(test)]

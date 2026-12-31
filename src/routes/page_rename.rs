@@ -11,7 +11,7 @@ use sqlx::SqliteConnection;
 use crate::{app_state::AppState, edit_locks, error::AppError,
     page_path::{encoded_page_url, normalize_page_path, normalize_writable_page_path, page_title_from_path}, revision_store};
 use super::{
-    auth::{current_user, rename_form_token},
+    auth::{contribution_session, current_user, rename_form_token},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult, HOME_PAGE_PATH},
     redirects::{self, no_store, forbidden},
 };
@@ -123,6 +123,9 @@ pub async fn apply(
     if create_redirect { redirects::normalize_alias_source(&path)?; }
 
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(forbidden());
+    }
     if !redirects::staff_allowed(&mut tx, user.id).await? { return Ok(forbidden()); }
     let page = lookup(&mut tx, &path).await?;
     if page.id != form.page_id || page.current_revision != form.expected_revision {

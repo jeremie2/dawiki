@@ -1,5 +1,7 @@
 # Moderazione e modalità antispam
 
+**Stato attuale: Step 2 — moderazione individuale.** Vedi la sezione finale per i controlli attivi.
+
 ## Step 1 — Fondamenta (31 dicembre 2026)
 
 La moderazione agisce sugli account interni del wiki, indipendentemente
@@ -87,8 +89,8 @@ chiamano ancora, pertanto non si tratta ancora di una protezione attiva.
 5. Collaudo complessivo. Il registro esistente dei cambi di ruolo resta
    invariato in questo step.
 
-Fuori da questo branch: gestione della protezione delle singole pagine
-dal menu «Altre azioni»; attualmente si imposta `pages.is_protected` via SQL.
+Fuori da questo branch: prima modalità manutenzione, poi gestione della
+protezione delle singole pagine dal menu «Altre azioni»; attualmente si imposta `pages.is_protected` via SQL.
 Anche questa futura azione dovrà rispettare la politica di moderazione.
 
 ### Collaudo
@@ -111,3 +113,118 @@ assenza della riga delle impostazioni.
 A livello HTTP il comportamento deve rimanere quello precedente allo
 step 1. Non è necessaria alcuna modifica al file .env o rigenerazione
 della cache di rendering.
+
+## Step 2 — Moderazione individuale
+
+Completata l'integrazione delle sanzioni individuali nelle route e nella
+scheda utente del pannello amministrativo. Il testo dello step 1 sopra
+descrive la baseline precedente, non il comportamento attuale.
+
+### Amministrazione
+
+- La scheda `/~admin/utenti/{id}` mostra lo stato effettivo dell'account.
+  Solo un admin può inviare il modulo POST
+  `/~admin/utenti/{id}/moderazione` (destinatario user o staff, mai admin).
+- Sospensione: immettere un numero intero di giorni da 1 a 365 (default 1).
+  La scadenza UTC è calcolata dall'orologio SQLite al momento del
+  provvedimento (un giorno equivale a 24 ore); reimpostare la sospensione significa calcolare la nuova
+  scadenza da quel momento, non sommare tempo alla vecchia. Il blocco
+  non ha scadenza. Entrambi sono revocabili.
+- Motivazione facoltativa, una sola riga, max 250 unità UTF-16. Un
+  provvedimento già applicato e identico, la revoca di un account
+  effettivamente attivo o un modulo obsoleto ricevono 409.
+- La nuova migrazione `20261231150000_create_admin_moderation_log.sql`
+  aggiunge `users.moderation_version` (inizialmente 0) e la tabella
+  `admin_moderation_changes`. Il token CSRF è vincolato a sessione,
+  ID destinatario e versione visualizzata. La versione aumenta a ogni
+  intervento effettivo, impedendo anche la ripresentazione di un vecchio
+  modulo dopo un ciclo attivo → bloccato → attivo.
+- In una singola transazione `BEGIN IMMEDIATE` si ricontrollano la
+  sessione/il ruolo admin, il target e la versione, si aggiorna lo stato,
+  si registra il provvedimento e, per sospensione/blocco, si revocano
+  tutte le sessioni e i lock editoriali del destinatario. In caso di
+  errore non deve rimanere alcuna modifica parziale. Nessuna revisione
+  editoriale viene aggiunta o rimossa.
+- Il registro `/~admin/registro` unisce i cambi di ruolo precedenti e
+  i provvedimenti di moderazione, con paginazione unica. I due log
+  persistenti sono distinti; l'ordinamento per data, tipo e ID è
+  deterministico (non si presume un ordine temporale inferiore al
+  secondo tra eventi di tipi differenti). Le scadenze automatiche non
+  creano eventi admin. Modifiche SQL manuali non sono interventi web
+  registrati.
+
+### Login e sessioni
+
+`current_user()` consulta la vista `user_moderation_policy` e non accetta
+sessioni di account sanzionati. Dopo avere verificato le credenziali,
+`login()` ricontrolla lo stato sotto il guard di scrittura prima di creare
+la sessione e aggiornare `last_login_at`: risposta 403 in caso di sanzione.
+Non divulga lo stato a chi non conosce la password.
+
+La scadenza o la revoca consentono un **nuovo login**, mai il recupero
+delle sessioni revocate dall'intervento. La lettura anonima delle pagine
+pubbliche rimane disponibile. Non si alterano ruoli, fiducia o storico dei
+contributi.
+
+### Guardie di scrittura
+
+Il controllo centrale `SessionActor` / `contribution_session` verifica
+la sessione esatta (hash del cookie, ID utente, scadenza) e
+`can_contribute` all'interno di `BEGIN IMMEDIATE`, insieme alle ACL e
+ai vincoli dell'operazione già esistenti. Si applica a:
+
+- creazione, salvataggio, ripristino di revisione;
+- acquisizione e rinnovo del lock (il rilascio del proprio lock è
+  consentito anche in sola lettura, ma richiede la sessione ancora valida);
+- rinomina, cestinazione, ripristino e cancellazione definitiva delle pagine;
+- creazione/eliminazione dei redirect e gestione delle categorie;
+- pubblicazione/rimpiazzo, cestinazione, ripristino e purge degli allegati,
+  compreso l'archivio scollegati.
+
+I servizi di allegati ricevono l'identità della sessione anziché il solo
+ID. Ricontrollo prima della pubblicazione e sotto il guard dopo la
+validazione/lettura del file; mantenute le precauzioni originali per
+rollback incerto, blob non pubblicati e purge pending. Una sessione
+revocata non può essere sostituita implicitamente da un nuovo login dello
+stesso utente. Se il primo commit di un purge è già avvenuto ma la
+sessione non è più valida nella seconda transazione, il marker pending
+rimane disponibile per un successivo completamento autorizzato.
+
+Una mutazione già serializzata e committata prima della sanzione resta
+valida; nessuna mutazione che entra nel guard dopo la sanzione può
+utilizzare la sessione revocata. Le sessioni in attesa di scrittura sono
+ricontrollate. La cancellazione di un lock non elimina il testo che
+l'utente ha ancora nel browser.
+
+**Non attivare ancora l'emergenza tramite SQL:** il criterio di contribuzione
+è ora integrato nelle mutazioni esistenti, ma i menu, gli avvisi, il
+controllo delle registrazioni e la liberazione dei lock al cambio di livello
+non sono ancora stati implementati. La registrazione locale resta
+invariata. Nessuna nuova dipendenza, modifica al renderer, CSS o JS.
+
+### Collaudo
+
+A server fermo e con DB/storage di sviluppo separati:
+
+```sh
+sqlx migrate run
+cargo check --locked
+cargo test --locked
+cargo clippy --locked --all-targets
+python3 tests/admin_moderation_sql.py
+python3 tests/moderation_policy_sql.py
+python3 tests/admin_roles_sql.py
+cargo build --locked
+python3 tests/admin_moderation_http.py
+python3 tests/admin_roles_http.py
+python3 tests/attachments_http.py
+python3 tests/attachment_archive_http.py
+```
+
+I test HTTP avviano un server sulla porta 3000 con database e storage
+temporanei; non modificano il wiki di sviluppo. Per la verifica manuale:
+aprire una scheda utente da admin, mantenere una sessione ordinaria/staff
+in un altro profilo browser, iniziare una modifica, sospendere o bloccare
+l'account, verificare che una vecchia scheda non salvi, che il lock sia
+liberato, che il login sia negato e che il registro mostri l'intervento.
+Revocare e accedere nuovamente. Le vecchie sessioni devono restare invalide.

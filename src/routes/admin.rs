@@ -1,4 +1,4 @@
-//! Administrator-only user directory, role changes and administrative log.
+//! Administrator-only user directory, role changes, sanctions and administrative log.
 use std::sync::Arc;
 
 use axum::{
@@ -9,9 +9,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tera::Context;
 
-use crate::{app_state::AppState, error::AppError, page_path::encoded_page_url};
+use crate::{app_state::AppState, error::AppError, moderation, page_path::encoded_page_url};
 use super::{
-    auth::{admin_live_session, admin_role_form_token, current_user, CurrentUser, UserRole},
+    auth::{admin_live_session, admin_role_form_token, current_user, moderation_form_token, CurrentUser, UserRole},
     pages::{insert_navigation_context, render_template, AppResult},
     redirects::no_store,
 };
@@ -325,6 +325,10 @@ async fn user_detail_inner(
     let account = sqlx::query_as::<_, AccountDetail>(ACCOUNT_SQL)
         .bind(id).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("Utente non trovato.".into()))?;
+    let policy = moderation::account_policy(&mut tx, id).await?
+        .ok_or_else(|| AppError::Internal("Politica di moderazione non disponibile.".into()))?;
+    let moderation_version: i64 = sqlx::query_scalar("SELECT moderation_version FROM users WHERE id=?")
+        .bind(id).fetch_one(&mut *tx).await?;
     let offset = i64::from(form.page - 1) * PAGE_SIZE;
     if form.page > 1 && offset >= account.contributions {
         return Err(AppError::NotFound("Pagina delle attività non disponibile.".into()));
@@ -344,8 +348,13 @@ async fn user_detail_inner(
         let csrf = admin_role_form_token(headers, account.id, &account.role)
             .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
         context.insert("role_csrf", &csrf);
+        let sanction_csrf = moderation_form_token(headers, account.id, moderation_version)
+            .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+        context.insert("moderation_csrf", &sanction_csrf);
+        context.insert("moderation_version", &moderation_version);
     }
     context.insert("account", &account);
+    context.insert("moderation", &policy);
     context.insert("activities", &activities);
     context.insert("first_result", &(offset + 1));
     context.insert("last_result", &(offset + activities.len() as i64));
@@ -444,13 +453,131 @@ async fn change_role_inner(
     Ok(Redirect::to(&format!("{USERS_PATH}/{id}")).into_response())
 }
 
-const LOG_COUNT_SQL: &str = "SELECT COUNT(*) FROM admin_role_changes";
+// State, audit entry, session revocation and release of edit leases must
+// either all commit or all roll back. Old log entries are never rewritten.
+const UPDATE_MODERATION_SQL: &str = "
+    UPDATE users SET moderation_state=?1,suspended_until=?2,moderation_version=moderation_version+1
+    WHERE id=?3 AND moderation_version=?4 AND id<>?5 AND role IN ('user','staff')";
+const INSERT_MODERATION_LOG_SQL: &str = "
+    INSERT INTO admin_moderation_changes
+        (actor_id,target_id,old_state,old_suspended_until,new_state,new_suspended_until,reason)
+    VALUES(?,?,?,?,?,?,?)";
+const REVOKE_SESSIONS_SQL: &str = "DELETE FROM user_sessions WHERE user_id=?";
+const RELEASE_LOCKS_SQL: &str = "DELETE FROM page_edit_locks WHERE user_id=?";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModerationForm {
+    expected_version: i64,
+    action: String,
+    #[serde(default)]
+    days: Option<u32>,
+    #[serde(default)]
+    reason: String,
+    csrf: String,
+}
+
+fn forbidden_moderation() -> Response {
+    (StatusCode::FORBIDDEN, "Provvedimento di moderazione non consentito.").into_response()
+}
+
+fn stale_moderation() -> Response {
+    (StatusCode::CONFLICT, "Lo stato dell'utente è cambiato o il provvedimento è già applicato. Riapri la scheda utente.").into_response()
+}
+
+pub async fn change_moderation(
+    State(state): State<Arc<AppState>>, Path(id): Path<i64>, headers: HeaderMap,
+    form: Result<Form<ModerationForm>, FormRejection>,
+) -> Response {
+    private_response(change_moderation_inner(&state, &headers, id, form).await)
+}
+
+async fn change_moderation_inner(
+    state: &AppState, headers: &HeaderMap, id: i64,
+    form: Result<Form<ModerationForm>, FormRejection>,
+) -> AppResult {
+    let Some(actor) = current_user(state, headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if actor.role != UserRole::Admin || actor.id == id {
+        return Ok(forbidden_moderation());
+    }
+    let Form(form) = form.map_err(|_| AppError::BadRequest("Modulo di moderazione non valido.".into()))?;
+    if form.expected_version < 0 ||
+        moderation_form_token(headers, id, form.expected_version).as_deref() != Some(form.csrf.as_str())
+    {
+        return Ok(forbidden_moderation());
+    }
+    let reason = normalize_reason(&form.reason)?;
+    let new_state = match form.action.as_str() {
+        "suspend" => "suspended",
+        "block" => "blocked",
+        "reinstate" => "active",
+        _ => return Err(AppError::BadRequest("Provvedimento non valido.".into())),
+    };
+    let days = if new_state == "suspended" {
+        Some(form.days.filter(|d| (1..=365).contains(d))
+            .ok_or_else(|| AppError::BadRequest("Durata della sospensione: da 1 a 365 giorni.".into()))?)
+    } else { None };
+
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !admin_live_session(&mut tx, headers, actor.id).await? {
+        return Ok(forbidden_moderation());
+    }
+    let policy = moderation::account_policy(&mut tx, id).await?
+        .ok_or_else(|| AppError::NotFound("Utente non trovato.".into()))?;
+    if policy.role == "admin" {
+        return Ok(forbidden_moderation());
+    }
+    let version: i64 = sqlx::query_scalar("SELECT moderation_version FROM users WHERE id=?")
+        .bind(id).fetch_one(&mut *tx).await?;
+    if version != form.expected_version {
+        return Ok(stale_moderation());
+    }
+    // Compute the canonical UTC deadline with the database clock.
+    let new_until: Option<String> = match days {
+        Some(days) => Some(sqlx::query_scalar("SELECT datetime('now', ?)")
+            .bind(format!("+{days} days")).fetch_one(&mut *tx).await?),
+        None => None,
+    };
+    if (new_state == "active" && policy.effective_state == "active")
+        || (new_state == policy.moderation_state && new_until == policy.suspended_until)
+    {
+        return Ok(stale_moderation());
+    }
+    let changed = sqlx::query(UPDATE_MODERATION_SQL).bind(new_state).bind(new_until.as_deref())
+        .bind(id).bind(version).bind(actor.id).execute(&mut *tx).await?.rows_affected();
+    if changed != 1 { return Ok(stale_moderation()); }
+    sqlx::query(INSERT_MODERATION_LOG_SQL)
+        .bind(actor.id).bind(id).bind(&policy.moderation_state).bind(policy.suspended_until.as_deref())
+        .bind(new_state).bind(new_until.as_deref()).bind(reason).execute(&mut *tx).await?;
+    if new_state != "active" {
+        sqlx::query(REVOKE_SESSIONS_SQL).bind(id).execute(&mut *tx).await?;
+        sqlx::query(RELEASE_LOCKS_SQL).bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("{USERS_PATH}/{id}")).into_response())
+}
+
+const LOG_COUNT_SQL: &str = "
+    SELECT (SELECT COUNT(*) FROM admin_role_changes) + (SELECT COUNT(*) FROM admin_moderation_changes)";
 const LOG_SQL: &str = "
+    WITH events AS (
+        SELECT id,actor_id,target_id,old_role,new_role,reason,created_at,
+               'role' AS kind,NULL AS old_state,NULL AS old_suspended_until,NULL AS new_state,
+               NULL AS new_suspended_until
+        FROM admin_role_changes
+        UNION ALL
+        SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
+               'moderation',old_state,old_suspended_until,new_state,new_suspended_until
+        FROM admin_moderation_changes
+    )
     SELECT l.actor_id, a.nickname AS actor, l.target_id, t.nickname AS target,
-           l.old_role, l.new_role, l.reason, l.created_at
-    FROM admin_role_changes l
+           l.old_role, l.new_role, l.reason, l.created_at, l.kind,
+           l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until
+    FROM events l
     JOIN users a ON a.id=l.actor_id JOIN users t ON t.id=l.target_id
-    ORDER BY l.created_at DESC, l.id DESC
+    ORDER BY l.created_at DESC, l.kind, l.id DESC
     LIMIT ?1 OFFSET ?2";
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -459,10 +586,15 @@ struct RoleLogEntry {
     actor: String,
     target_id: i64,
     target: String,
-    old_role: String,
-    new_role: String,
+    old_role: Option<String>,
+    new_role: Option<String>,
     reason: Option<String>,
     created_at: String,
+    kind: String,
+    old_state: Option<String>,
+    old_suspended_until: Option<String>,
+    new_state: Option<String>,
+    new_suspended_until: Option<String>,
 }
 
 pub async fn role_log(

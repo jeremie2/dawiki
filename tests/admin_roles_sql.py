@@ -33,9 +33,13 @@ def main():
         before = {t: db.execute(f"SELECT * FROM {t} ORDER BY id").fetchall() for t in ("users", "user_sessions")}
         apply(db, NEW)
         assert before == {t: db.execute(f"SELECT * FROM {t} ORDER BY id").fetchall() for t in before}
-        assert db.execute(COUNT).fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM admin_role_changes").fetchone() == (0,)
         assert_integrity(db)
         print("PASS: additive log migration preserves users and sessions")
+        # The current live admin query and combined log rely on the later
+        # moderation migrations; the original upgrade assertion above remains.
+        apply(db, [p for p in MIGRATIONS if NAME < p.name <= "20261231150000_create_admin_moderation_log.sql"])
+        assert db.execute(COUNT).fetchone() == (0,)
 
         def live(actor, token):
             return db.execute(LIVE, (actor, hashlib.sha256(str(token).encode()).hexdigest())).fetchone()[0]

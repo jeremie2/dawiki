@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    auth::{attachment_confirmation_scope, attachment_form_token, archive_form_token, archive_scope, current_user, CurrentUser},
+    auth::{attachment_confirmation_scope, attachment_form_token, archive_form_token, archive_scope, current_user, session_actor, CurrentUser},
     pages::{can_edit_protected, can_edit_restricted, insert_navigation_context, page_view_context, render_template, AppResult},
 };
 
@@ -656,7 +656,8 @@ pub async fn upload(
     };
 
     // Resolve the session again after reading the body. The publication
-    // service rechecks role and page protection within the write transaction.
+    // service rechecks the exact session, contribution policy, role and
+    // page protection within the write transaction.
     let Some(still_authenticated) = current_user(&state, &headers).await? else {
         return Ok(no_store((StatusCode::UNAUTHORIZED, "Sessione scaduta. Accedi nuovamente.").into_response()));
     };
@@ -676,7 +677,7 @@ pub async fn upload(
         None => ExpectedAttachment::Empty,
     };
     match attachment_publication::publish(
-        &state.database, &storage, page.id, user.id, &name, expected, data,
+        &state.database, &storage, page.id, &session_actor(&headers, user.id)?, &name, expected, data,
     ).await {
         Ok(published) if json_format => Ok(no_store((StatusCode::CREATED, Json(serde_json::json!({
             "url": format!("/~media/{}/{}", published.id, published.file_name),
@@ -878,7 +879,7 @@ pub async fn manage_apply(
     }
     let scope = attachment_confirmation_scope(&headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
-    match attachment_trash::apply(&state.database, &storage, page.id, user.id,
+    match attachment_trash::apply(&state.database, &storage, page.id, &session_actor(&headers, user.id)?,
         form.action, form.id, TrashConfirmation { scope: &scope, token: &form.confirmation }).await
     {
         Ok(()) => {
@@ -986,7 +987,7 @@ pub async fn archive_manage_apply(
     }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     match attachment_trash::archive_apply(
-        &state.database, &storage, user.id, form.action, form.id,
+        &state.database, &storage, &session_actor(&headers, user.id)?, form.action, form.id,
         TrashConfirmation { scope: &scope, token: &form.confirmation },
     ).await {
         Ok(()) => Ok(archive_notice(match form.action {
@@ -1061,7 +1062,7 @@ pub async fn archive_replace_apply(
     }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     match attachment_publication::archive_publish(
-        &state.database, &storage, id, user.id, &name,
+        &state.database, &storage, id, &session_actor(&headers, user.id)?, &name,
         ReplacementConfirmation { token, session_scope: scope }, data,
     ).await {
         Ok(file) => Ok(archive_notice(&format!("{}=1#allegato-{}", if file.replaced { "replaced" } else { "uploaded" }, file.id))),

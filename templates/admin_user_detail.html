@@ -25,6 +25,7 @@
             <dt><strong>ID utente</strong></dt><dd>{{ account.id }}</dd>
             <dt><strong>Email</strong></dt><dd>{{ account.email }}</dd>
             <dt><strong>Ruolo</strong></dt><dd>{% if account.role == "admin" %}Admin{% elif account.role == "staff" %}Staff{% else %}Utente{% endif %}</dd>
+            <dt><strong>Stato</strong></dt><dd>{% if moderation.effective_state == "blocked" %}Bloccato{% elif moderation.effective_state == "suspended" %}Sospeso fino al <time datetime="{{ moderation.suspended_until | replace(from=" ", to="T") }}Z">{{ moderation.suspended_until }} (UTC)</time>{% else %}Attivo{% endif %}</dd>
             <dt><strong>Iscrizione</strong></dt><dd><time data-relative-date datetime="{{ account.created_at | replace(from=" ", to="T") }}Z" title="{{ account.created_at }} (UTC)">{{ account.created_at }} (UTC)</time></dd>
             <dt><strong>Ultimo login</strong></dt><dd>{% if account.last_login_at %}<time data-relative-date datetime="{{ account.last_login_at | replace(from=" ", to="T") }}Z" title="{{ account.last_login_at }} (UTC)">{{ account.last_login_at }} (UTC)</time>{% else %}Non registrato{% endif %}</dd>
             <dt><strong>Ultimo contributo</strong></dt><dd>{% if account.last_contribution %}<time data-relative-date datetime="{{ account.last_contribution | replace(from=" ", to="T") }}Z" title="{{ account.last_contribution }} (UTC)">{{ account.last_contribution }} (UTC)</time>{% else %}—{% endif %}</dd>
@@ -44,6 +45,25 @@
                 <button type="submit" class="diff-submit">{% if account.role == "user" %}Promuovi a staff{% else %}Retrocedi a utente{% endif %}</button>
             </div>
         </form>
+    </section>
+    {% endif %}
+    {% if moderation_csrf %}
+    <section class="revision-notice restore-panel page-management-panel">
+        <h2>Moderazione</h2>
+        <form method="post" action="/~admin/utenti/{{ account.id }}/moderazione">
+            <input type="hidden" name="csrf" value="{{ moderation_csrf }}">
+            <input type="hidden" name="expected_version" value="{{ moderation_version }}">
+            <label for="moderation-days">Durata della sospensione (giorni)</label>
+            <input type="number" id="moderation-days" name="days" min="1" max="365" value="1" required>
+            <label for="moderation-reason">Motivazione (facoltativa)</label>
+            <input id="moderation-reason" name="reason" maxlength="250">
+            <div class="restore-actions">
+                <button type="submit" class="diff-submit" name="action" value="suspend">{% if moderation.effective_state == "suspended" %}Reimposta sospensione{% else %}Sospendi{% endif %}</button>
+                {% if moderation.effective_state != "blocked" %}<button type="submit" class="diff-submit" name="action" value="block">Blocca a tempo indeterminato</button>{% endif %}
+                {% if moderation.effective_state != "active" %}<button type="submit" class="diff-submit" name="action" value="reinstate">Revoca provvedimento</button>{% endif %}
+            </div>
+        </form>
+        <p>La durata si applica solo alle sospensioni. Sospensione e blocco revocano tutte le sessioni e i blocchi di modifica dell'utente.</p>
     </section>
     {% endif %}
     <section class="wiki-search-results" aria-label="Cronologia dei contributi">

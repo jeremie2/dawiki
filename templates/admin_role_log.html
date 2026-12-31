@@ -17,7 +17,7 @@
                     <td><time data-relative-date datetime="{{ entry.created_at | replace(from=" ", to="T") }}Z" title="{{ entry.created_at }} (UTC)">{{ entry.created_at }} (UTC)</time></td>
                     <td><a href="/~admin/utenti/{{ entry.actor_id }}">{{ entry.actor }}</a></td>
                     <td><a href="/~admin/utenti/{{ entry.target_id }}">{{ entry.target }}</a></td>
-                    <td>{% if entry.new_role == "staff" %}Promozione: Utente → Staff{% else %}Retrocessione: Staff → Utente{% endif %}</td>
+                    <td>{% if entry.kind == "role" %}{% if entry.new_role == "staff" %}Promozione: Utente → Staff{% else %}Retrocessione: Staff → Utente{% endif %}{% elif entry.new_state == "suspended" %}Sospensione fino al {{ entry.new_suspended_until }} (UTC){% elif entry.new_state == "blocked" %}Blocco a tempo indeterminato{% else %}Revoca del provvedimento{% endif %}</td>
                     <td>{{ entry.reason | default(value="—") }}</td>
                 </tr>
                 {% endfor %}

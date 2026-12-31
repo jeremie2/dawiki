@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tera::Context;
 
 use crate::app_state::AppState;
-use crate::routes::auth::{current_user, restore_form_token, UserRole};
+use crate::routes::auth::{contribution_forbidden, contribution_session, current_user, restore_form_token, UserRole};
 use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
@@ -332,9 +332,11 @@ pub async fn restore_revision(
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let automatic = format!("Ripristinata la revisione {number}");
     let comment = normalize_revision_comment(&form.comment)?.unwrap_or(&automatic);
-    let mut tx = state.database.begin().await?;
-    // A guarded no-op UPDATE is the first write, even if the snapshots match.
-    // It serializes SQLite writers before reading and comparing the snapshots.
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
+    // Guard the page identity, revision and ACL under the same write transaction.
     let guarded = sqlx::query_scalar::<_, i64>(RESTORE_GUARD_SQL)
         .bind(&path).bind(form.page_id).bind(user.id)
         .bind(form.expected_revision).bind(number)
@@ -662,6 +664,9 @@ pub async fn create_page(
 
     // The page, its rendering and its first revision must be committed together.
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
     if redirects::alias_exists(&mut tx, &path).await? {
         return Err(AppError::Conflict(format!("Il percorso /{path} è occupato da un redirect.")));
     }

@@ -10,7 +10,7 @@ mod error;
 mod html_sanitizer;
 mod markdown;
 mod media_storage;
-#[allow(dead_code)] // Policy readers are wired into the routes in the next moderation steps.
+#[allow(dead_code)] // The site settings reader is used in the next moderation steps.
 mod moderation;
 mod page_metadata;
 mod page_categories;
@@ -106,6 +106,8 @@ async fn main() {
         .route("/~admin/utenti", get(routes::admin::users))
         .route("/~admin/utenti/{id}", get(routes::admin::user_detail))
         .route("/~admin/utenti/{id}/ruolo", post(routes::admin::change_role)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/~admin/utenti/{id}/moderazione", post(routes::admin::change_moderation)
             .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~admin/registro", get(routes::admin::role_log))
         .route("/~logout", post(routes::auth::logout))

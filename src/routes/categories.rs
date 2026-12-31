@@ -16,7 +16,7 @@ use crate::{
     page_path::{encoded_page_url, page_title_from_path},
 };
 use super::{
-    auth::{category_form_token, category_staff_session, current_user, CurrentUser},
+    auth::{category_form_token, category_staff_session, contribution_session, current_user, CurrentUser},
     pages::{can_edit_protected, insert_navigation_context, render_template, AppResult},
     redirects::{forbidden, no_store},
 };
@@ -216,7 +216,10 @@ async fn mutate(state: &AppState, headers: &HeaderMap, mutation: Mutation) -> Ap
     // Serialize catalog edits with page edits, and re-check the live session
     // and role before touching any catalog row or association.
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
-    if !category_staff_session(&mut tx, headers, user.id).await? { return Ok(forbidden()); }
+    if !contribution_session(&mut tx, headers, user.id).await?
+        || !category_staff_session(&mut tx, headers, user.id).await? {
+        return Ok(forbidden());
+    }
 
     match mutation {
         Mutation::Create(form) => {
