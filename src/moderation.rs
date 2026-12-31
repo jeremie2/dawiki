@@ -11,6 +11,32 @@ pub struct SitePolicy {
     pub registration_allowed: bool,
 }
 
+/// Site-wide settings including the editable plain-text notice.
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
+pub struct SiteSettings {
+    pub emergency_level: i64,
+    pub public_registration_enabled: bool,
+    pub registration_allowed: bool,
+    pub version: i64,
+    pub public_notice: String,
+}
+
+const SITE_SETTINGS_SQL: &str = "
+    SELECT p.emergency_level,p.public_registration_enabled,p.registration_allowed,s.version,s.public_notice
+    FROM site_moderation_policy p CROSS JOIN wiki_moderation_settings s WHERE s.id=1";
+
+pub async fn site_settings(connection: &mut SqliteConnection) -> Result<SiteSettings, sqlx::Error> {
+    sqlx::query_as::<_, SiteSettings>(SITE_SETTINGS_SQL).fetch_one(connection).await
+}
+
+impl SiteSettings {
+    pub fn insert_public_context(&self, context: &mut tera::Context) {
+        context.insert("site_emergency_level", &self.emergency_level);
+        context.insert("site_registration_allowed", &self.registration_allowed);
+        context.insert("site_public_notice", &self.public_notice);
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct AccountPolicy {
     pub user_id: i64,

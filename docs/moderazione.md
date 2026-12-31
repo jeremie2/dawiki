@@ -1,6 +1,8 @@
 # Moderazione e modalità antispam
 
-**Stato attuale: Step 2 — moderazione individuale.** Vedi la sezione finale per i controlli attivi.
+**Stato attuale: Step 4 — modalità di emergenza e registrazioni.** Le
+sezioni successive descrivono gli step storici; da Step 4 il cambio di
+modalità dal pannello è effettivo, non occorre intervenire via SQL.
 
 ## Step 1 — Fondamenta (31 dicembre 2026)
 
@@ -196,7 +198,7 @@ utilizzare la sessione revocata. Le sessioni in attesa di scrittura sono
 ricontrollate. La cancellazione di un lock non elimina il testo che
 l'utente ha ancora nel browser.
 
-**Non attivare ancora l'emergenza tramite SQL:** il criterio di contribuzione
+**Situazione allo Step 2 (superata dallo Step 4): non attivare ancora l'emergenza tramite SQL.** il criterio di contribuzione
 è ora integrato nelle mutazioni esistenti, ma i menu, gli avvisi, il
 controllo delle registrazioni e la liberazione dei lock al cambio di livello
 non sono ancora stati implementati. La registrazione locale resta
@@ -228,3 +230,97 @@ in un altro profilo browser, iniziare una modifica, sospendere o bloccare
 l'account, verificare che una vecchia scheda non salvi, che il lock sia
 liberato, che il login sia negato e che il registro mostri l'intervento.
 Revocare e accedere nuovamente. Le vecchie sessioni devono restare invalide.
+
+## Step 3 — Utenti fidati
+
+Dalla scheda utente o dall'elenco amministratori possono assegnare o
+revocare la fiducia. Il ruolo e le sanzioni restano indipendenti. Filtri
+combinabili per fiducia e stato effettivo, selezione multipla limitata a
+50 account della pagina visualizzata. Gli admin non sono selezionabili.
+La versione di moderazione rende obsoleti anche i moduli aperti prima di
+un cambio di fiducia. Registro dedicato `admin_trust_changes`, incluso
+nel registro amministrativo. Il batch è atomico; i destinatari che
+hanno già il valore richiesto non generano eventi.
+
+## Step 4 — Moderazione del wiki e registrazioni pubbliche
+
+Pannello `/~admin/moderazione`, raggiungibile da Amministrazione. Solo
+un admin con sessione attuale può modificare i quattro livelli della
+matrice sopra, la preferenza di registrazione ordinaria e l'avviso
+pubblico. Un account sanzionato non può contribuire neppure se fidato
+o staff; un account non sanzionato può autenticarsi in tutti i livelli.
+La fiducia non permette di aggirare le ACL delle pagine.
+
+- Modalità ordinaria: tutti gli account attivi possono contribuire nel
+  rispetto delle ACL.
+- Emergenza 1: utenti fidati, staff e admin.
+- Emergenza 2: staff e admin.
+- Emergenza 3: solo admin.
+- Le registrazioni pubbliche sono sempre chiuse nei livelli 1–3. Al
+  livello 0 vengono aperte o chiuse secondo la preferenza esplicita, che
+  non viene azzerata automaticamente da un'emergenza. Gli utenti
+  esistenti non vengono cancellati né disconnessi.
+- La registrazione chiusa restituisce 403 e non mostra il modulo;
+  l'invio diretto del POST non può creare un account. La preferenza
+  viene controllata prima dell'hashing e nuovamente sotto
+  `BEGIN IMMEDIATE`, con INSERT condizionato dalla vista di policy.
+  Non è stato aggiunto un meccanismo d'invito o provisioning; la
+  pagina indica come contattare il Gruppo Documentazione sul forum.
+  L'ammissione su richiesta attende la scelta del provider.
+- Avviso pubblico facoltativo di massimo 500 unità UTF-16, testo
+  semplice su una riga, con escaping Tera. Compare su tutte le pagine
+  HTML del layout in emergenza e nella schermata di registrazione
+  chiusa in modalità ordinaria. La motivazione privata per il registro
+  è distinta (max 250 unità UTF-16). Gli avvisi non sono in Markdown.
+- I menu e i moduli rispettano `can_contribute`: gli account esclusi
+  leggono le pagine, senza l'editor, creazione, gestione degli allegati
+  o azioni amministrative editoriali. Lo staff può consultare
+  l'archivio allegati anche in sola lettura. I vecchi moduli non
+  acquisiscono permessi: le mutazioni continuano a ricontrollare la
+  sessione e la policy sotto il guard SQLite di scrittura. Il renderer
+  rifiuta in anticipo gli account già esclusi, prima di preparare
+  Markdown per una creazione o modifica.
+- Un cambio di livello libera solo i lock degli utenti non più
+  autorizzati, nella stessa transazione delle nuove impostazioni e
+  dell'audit. Anche un cambio di ruolo che esclude l'utente libera il
+  suo lock. Le sessioni non sanzionate e i lock degli utenti tuttora
+  autorizzati non vengono revocati. Il testo non salvato rimane nel
+  browser; dopo il rientro può essere necessario riacquisire il lock.
+- La migrazione `20261231230000_add_site_moderation_controls.sql` è
+  additiva: versione e avviso nelle impostazioni, log separato
+  `admin_site_moderation_changes` degli interventi con valori precedenti
+  e successivi. Non cambia la modalità o la preferenza configurata.
+  Versione/CSRF e ricontrollo della sessione proteggono moduli obsoleti
+  anche dopo A → B → A. Un invio senza modifiche non produce un evento.
+  Non attivare le modalità tramite modifiche SQL manuali: queste
+  aggirano audit, versione e liberazione dei lock.
+- Il renderer HTML comune legge la piccola riga delle impostazioni ad
+  ogni risposta dinamica, senza toccare la cache HTML/Toc delle guide.
+  Le risposte HTML sono private e da rivalidare; le route già no-store
+  conservano tale proprietà. Una pagina già aperta riflette le nuove
+  impostazioni al reload; la protezione lato server invece è immediata.
+
+### Collaudo
+
+A server fermo, con backup e DB/storage di sviluppo separati:
+
+```sh
+sqlx migrate run
+cargo check --locked
+cargo test --locked
+cargo clippy --locked --all-targets
+python3 tests/admin_site_moderation_sql.py
+python3 tests/moderation_policy_sql.py
+cargo build --locked
+python3 tests/admin_site_moderation_http.py
+python3 tests/admin_trust_http.py
+python3 tests/admin_moderation_http.py
+```
+
+Per il test manuale, tenere aperti più profili browser e una scheda
+editor dell'utente non fidato. Passare ai livelli 1, 2, 3; verificare i
+menu, il login, la registrazione bloccata e il salvataggio negato
+dall'editor aperto in precedenza. Tornare al livello 0 ed esercitare
+entrambe le preferenze di registrazione. Controllare il registro.
+La modalità manutenzione totale e l'ammissione su richiesta gestita
+rimangono funzionalità distinte, da progettare successivamente.

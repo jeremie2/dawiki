@@ -5,12 +5,16 @@
 {% block content %}
 <article class="wiki-content">
     <section class="revision-notice restore-panel">
+        <h2><a href="/~admin/moderazione">Moderazione del wiki</a></h2>
+        <p>Modalità: {% if site_emergency_level == 0 %}Ordinaria{% else %}Emergenza {{ site_emergency_level }}{% endif %} · Registrazioni pubbliche: {% if site_registration_allowed %}aperte{% else %}chiuse{% endif %}.</p>
+    </section>
+    <section class="revision-notice restore-panel">
         <h2><a href="/~admin/utenti">Gestione utenti</a></h2>
         <p>Ricerca degli utenti registrati, ruoli, fiducia e attività nel wiki.</p>
     </section>
     <section class="revision-notice restore-panel">
         <h2><a href="/~admin/registro">Registro amministrativo</a></h2>
-        <p>Cronologia dei cambi di ruolo, della fiducia e dei provvedimenti di moderazione.</p>
+        <p>Cronologia dei cambi di ruolo, della fiducia, dei provvedimenti e delle impostazioni di moderazione.</p>
     </section>
 </article>
 {% endblock content %}

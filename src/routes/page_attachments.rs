@@ -172,7 +172,7 @@ fn size_label(bytes: u64) -> String {
 }
 
 fn may_upload(page: &OwnerPage, user: Option<&CurrentUser>) -> bool {
-    user.is_some_and(|user| can_edit_restricted(user.role, page.write_restricted))
+    user.is_some_and(|user| user.can_contribute && can_edit_restricted(user.role, page.write_restricted))
 }
 
 // Keep non-ASCII page paths correctly encoded for the Location HTTP header.
@@ -351,7 +351,7 @@ async fn render_list(
     if let Some((_, message)) = problem {
         context.insert("upload_error", &message);
     }
-    let mut response = render_template(&state.tera, "page_attachments.html", context)?;
+    let mut response = render_template(state, "page_attachments.html", context).await?;
     if let Some((status, _)) = problem {
         *response.status_mut() = status;
     }
@@ -463,7 +463,7 @@ pub async fn archive(
     context.insert("restored", &(query.restored == Some(1)));
     context.insert("purged", &(query.purged == Some(1)));
     context.insert("has_pending", &trash_items.iter().any(|file| file.pending));
-    Ok(no_store(render_template(&state.tera, "attachment_archive.html", context)?))
+    Ok(no_store(render_template(&state, "attachment_archive.html", context).await?))
 }
 
 pub async fn show(
@@ -827,7 +827,7 @@ async fn confirm_management(
     context.insert("size_label", &size_label(u64::try_from(preview.size_bytes).unwrap_or(0)));
     context.insert("used_by", &used_by);
     context.insert("stale", &stale);
-    let mut response = render_template(&state.tera, "attachment_confirm.html", context)?;
+    let mut response = render_template(state, "attachment_confirm.html", context).await?;
     if stale { *response.status_mut() = StatusCode::CONFLICT; }
     Ok(no_store(response))
 }
@@ -926,7 +926,7 @@ pub async fn archive_manage_show(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let preview = match attachment_trash::archive_preview(&state.database, user.id, query.action, query.id, &scope).await {
         Ok(preview) => preview,
@@ -966,7 +966,7 @@ pub async fn archive_manage_show(
     context.insert("size_label", &size_label(u64::try_from(preview.size_bytes).unwrap_or(0)));
     context.insert("used_by", &used_by);
     context.insert("stale", &false);
-    Ok(no_store(render_template(&state.tera, "attachment_confirm.html", context)?))
+    Ok(no_store(render_template(&state, "attachment_confirm.html", context).await?))
 }
 
 pub async fn archive_manage_apply(
@@ -1008,7 +1008,7 @@ pub async fn archive_replace_show(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
     let scope = archive_scope(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let (file, preview) = match attachment_publication::archive_replacement_preview(&state.database, user.id, id, &scope).await {
         Ok(preview) => preview,
@@ -1027,7 +1027,7 @@ pub async fn archive_replace_show(
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
     context.insert("confirmation", &preview.token);
     context.insert("max_upload_label", &size_label(storage.max_upload_bytes()));
-    Ok(no_store(render_template(&state.tera, "attachment_archive_replace.html", context)?))
+    Ok(no_store(render_template(&state, "attachment_archive_replace.html", context).await?))
 }
 
 pub async fn archive_replace_apply(
@@ -1040,7 +1040,7 @@ pub async fn archive_replace_apply(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(archive_problem((StatusCode::UNAUTHORIZED, "Devi effettuare il login.")));
     };
-    if !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(archive_forbidden()); }
     let expected_token = archive_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let Ok(_slot) = UPLOAD_SLOTS.try_acquire() else {
         return Ok(archive_problem((StatusCode::SERVICE_UNAVAILABLE, "Ci sono altri caricamenti in corso. Riprova tra poco.")));
@@ -1107,8 +1107,8 @@ mod tests {
     #[test]
     fn protected_page_upload_policy_and_url_encoding() {
         let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0, write_restricted: 0, trashed_at: None, trash_reason: None };
-        let user = CurrentUser { id: 1, nickname: "user".into(), role: UserRole::User };
-        let staff = CurrentUser { id: 2, nickname: "staff".into(), role: UserRole::Staff };
+        let user = CurrentUser { id: 1, nickname: "user".into(), role: UserRole::User, can_contribute: true };
+        let staff = CurrentUser { id: 2, nickname: "staff".into(), role: UserRole::Staff, can_contribute: true };
         assert!(!may_upload(&page, None));
         assert!(may_upload(&page, Some(&user)));
         page.is_protected = 1;

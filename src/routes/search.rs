@@ -202,7 +202,7 @@ pub async fn view(
     if next && let Some(page) = form.page.checked_add(1) {
         context.insert("next_url", &form.url(page));
     }
-    render_template(&state.tera, "search.html", context)
+    render_template(&state, "search.html", context).await
 }
 
 #[cfg(test)]

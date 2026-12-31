@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Moderazione del wiki - DaWiki{% endblock title %}
+{% block page_title %}Moderazione del wiki{% endblock page_title %}
+{% block breadcrumb %}<a href="/~admin">Amministrazione</a> / Moderazione del wiki{% endblock breadcrumb %}
+{% block content %}
+<article class="wiki-content">
+    <section class="revision-notice">
+        <p><strong>Modalità attuale:</strong>
+            {% if settings.emergency_level == 0 %}Ordinaria
+            {% elif settings.emergency_level == 1 %}Utenti fidati, staff e admin
+            {% elif settings.emergency_level == 2 %}Solo staff e admin
+            {% else %}Solo admin{% endif %}</p>
+        <p><strong>Registrazioni pubbliche:</strong> {% if settings.registration_allowed %}Aperte{% else %}Chiuse{% endif %}</p>
+    </section>
+    <section class="revision-notice restore-panel page-management-panel">
+        <form method="post" action="/~admin/moderazione">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="expected_version" value="{{ settings.version }}">
+            <fieldset>
+                <legend>Chi può contribuire</legend>
+                <p><label><input type="radio" name="emergency_level" value="0"{% if settings.emergency_level == 0 %} checked{% endif %} required> Ordinaria — tutti gli utenti attivi</label></p>
+                <p><label><input type="radio" name="emergency_level" value="1"{% if settings.emergency_level == 1 %} checked{% endif %}> Emergenza 1 — utenti fidati, staff e admin</label></p>
+                <p><label><input type="radio" name="emergency_level" value="2"{% if settings.emergency_level == 2 %} checked{% endif %}> Emergenza 2 — solo staff e admin</label></p>
+                <p><label><input type="radio" name="emergency_level" value="3"{% if settings.emergency_level == 3 %} checked{% endif %}> Emergenza 3 — solo admin</label></p>
+            </fieldset>
+            <p>Durante l'emergenza il wiki resta consultabile; gli utenti non sanzionati possono accedere ma contribuiscono solo se ammessi dal livello scelto.</p>
+            <fieldset>
+                <legend>Registrazioni in modalità ordinaria</legend>
+                <p><label><input type="radio" name="registration" value="1"{% if settings.public_registration_enabled %} checked{% endif %} required> Aperte</label></p>
+                <p><label><input type="radio" name="registration" value="0"{% if not settings.public_registration_enabled %} checked{% endif %}> Chiuse</label></p>
+            </fieldset>
+            <p>In ogni modalità di emergenza le registrazioni sono comunque chiuse. Al ritorno alla normalità viene ripristinata la preferenza qui selezionata.</p>
+            <label for="public-notice">Avviso pubblico (facoltativo, massimo 500 caratteri)</label>
+            <input id="public-notice" name="public_notice" maxlength="500" value="{{ settings.public_notice }}">
+            <p>Visibile durante l'emergenza e sulla pagina delle registrazioni chiuse. Può indicare come contattare il gruppo documentazione.</p>
+            <label for="site-reason">Motivazione per il registro (facoltativa)</label>
+            <input id="site-reason" name="reason" maxlength="250">
+            <div class="restore-actions">
+                <a href="/~admin">Annulla</a>
+                <button type="submit" class="diff-submit">Salva impostazioni</button>
+            </div>
+        </form>
+    </section>
+</article>
+{% endblock content %}

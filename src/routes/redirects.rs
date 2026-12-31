@@ -82,7 +82,7 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> App
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(forbidden()); }
 
     let aliases = sqlx::query_as::<_, RedirectRow>(
         "SELECT r.id,r.source_path,p.path AS target_path,r.created_at,u.nickname AS author
@@ -94,7 +94,7 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> App
     context.insert("redirects", &aliases);
     context.insert("csrf", &redirects_form_token(&headers)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    Ok(no_store(render_template(&state.tera, "page_redirects.html", context)?))
+    Ok(no_store(render_template(&state, "page_redirects.html", context).await?))
 }
 
 #[derive(Deserialize)]

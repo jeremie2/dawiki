@@ -43,7 +43,7 @@
                         {% else %}
                             <p class="attachment-hint">Nessun riferimento verificato finora.</p>
                         {% endif %}
-                        {% if reference_index_complete %}
+                        {% if can_contribute and reference_index_complete %}
                             <p class="attachment-manage-actions">
                                 <a class="attachment-action" href="/~archivio-allegati/sostituisci/{{ file.id }}">{% if file.active %}Sostituisci{% else %}Carica nuovo file{% endif %}</a>
                                 {% if file.active %}<a class="attachment-action" href="/~archivio-allegati/gestione?action=trash&amp;id={{ file.id }}">Cestina</a>{% endif %}
@@ -77,7 +77,7 @@
                         {% endif %}
                         <p class="attachment-hint">{{ file.size_label }} · Cestinazione: <time data-relative-date datetime="{{ file.trashed_at | replace(from=" ", to="T") }}Z" title="{{ file.trashed_at }} (UTC)">{{ file.trashed_at }} (UTC)</time></p>
                         {% if file.pending %}<p class="attachment-hint attachment-pending-text">Eliminazione in sospeso. Il file non è più recuperabile.</p>{% endif %}
-                        {% if reference_index_complete %}
+                        {% if can_contribute and reference_index_complete %}
                             <p class="attachment-manage-actions">
                                 {% if not file.pending %}<a class="attachment-action" href="/~archivio-allegati/gestione?action=restore&amp;id={{ file.id }}">Ripristina</a>{% endif %}
                                 {% if not file.identity_visible %}<a class="attachment-action" href="/~archivio-allegati/sostituisci/{{ file.attachment_id }}">Carica nuovo file</a>{% endif %}

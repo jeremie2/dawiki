@@ -505,7 +505,7 @@ button {
 
 /* Restore confirmation. */
 .restore-panel form { display: grid; gap: 10px; }
-.restore-panel input:not([type="hidden"]):not([type="checkbox"]) {
+.restore-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
     width: 100%; padding: 10px; border: 1px solid #777;
     border-radius: 6px; background: #151515; color: #e1e1e1; font: inherit;
 }
@@ -541,7 +541,7 @@ button {
         --panel-accent: #cc5826;
         color-scheme: light;
     }
-    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]) {
+    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
         background: #fcfcfc;
         color: #333;
         border-color: #888;

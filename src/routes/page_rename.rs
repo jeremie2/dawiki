@@ -60,7 +60,7 @@ pub async fn show(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(forbidden()); }
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
     validate_source(&path)?;
 
@@ -85,7 +85,7 @@ pub async fn show(
     context.insert("rename_url", &format!("/~rinomina/{path}"));
     context.insert("csrf", &rename_form_token(&headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    Ok(no_store(render_template(&state.tera, "page_rename.html", context)?))
+    Ok(no_store(render_template(&state, "page_rename.html", context).await?))
 }
 
 #[derive(Deserialize)]

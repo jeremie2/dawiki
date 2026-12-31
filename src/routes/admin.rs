@@ -11,12 +11,13 @@ use tera::Context;
 
 use crate::{app_state::AppState, error::AppError, moderation, page_path::encoded_page_url};
 use super::{
-    auth::{admin_live_session, admin_role_form_token, current_user, moderation_form_token, trust_form_token, CurrentUser, UserRole},
-    pages::{insert_navigation_context, render_template, AppResult},
+    auth::{admin_live_session, admin_role_form_token, current_user, moderation_form_token, site_moderation_form_token, trust_form_token, CurrentUser, UserRole},
+    pages::{insert_navigation_context, render_template, render_with_site, AppResult},
     redirects::no_store,
 };
 
 const USERS_PATH: &str = "/~admin/utenti";
+const SITE_PATH: &str = "/~admin/moderazione";
 const TRUST_PATH: &str = "/~admin/utenti/fiducia";
 const LOG_PATH: &str = "/~admin/registro";
 const PAGE_SIZE: i64 = 50;
@@ -94,7 +95,7 @@ async fn dashboard_inner(state: &AppState, headers: &HeaderMap) -> AppResult {
         AdminAccess::Allowed(user) => user,
         AdminAccess::Denied(response) => return Ok(response),
     };
-    render_template(&state.tera, "admin_dashboard.html", context(&user))
+    render_template(state, "admin_dashboard.html", context(&user)).await
 }
 
 #[derive(Deserialize)]
@@ -242,7 +243,7 @@ async fn users_inner(state: &AppState, headers: &HeaderMap, form: Result<Query<U
     context.insert("last_result", &(offset + entries.len() as i64));
     context.insert("previous_url", &previous_url);
     context.insert("next_url", &next_url);
-    render_template(&state.tera, "admin_users.html", context)
+    render_template(state, "admin_users.html", context).await
 }
 
 // Fetch only the account metadata and revision summaries, never password
@@ -391,7 +392,7 @@ async fn user_detail_inner(
     context.insert("last_result", &(offset + activities.len() as i64));
     context.insert("previous_url", &previous_url);
     context.insert("next_url", &next_url);
-    render_template(&state.tera, "admin_user_detail.html", context)
+    render_template(state, "admin_user_detail.html", context).await
 }
 
 const TARGET_ROLE_SQL: &str = "SELECT role FROM users WHERE id = ?";
@@ -479,6 +480,7 @@ async fn change_role_inner(
     sqlx::query(INSERT_ROLE_LOG_SQL)
         .bind(actor.id).bind(id).bind(&current_role).bind(&form.new_role).bind(reason)
         .execute(&mut *tx).await?;
+    sqlx::query(RELEASE_EXCLUDED_LOCKS_SQL).bind(id).execute(&mut *tx).await?;
     // The change and its log entry either both persist or both roll back.
     tx.commit().await?;
     Ok(Redirect::to(&format!("{USERS_PATH}/{id}")).into_response())
@@ -722,29 +724,160 @@ async fn change_trust_inner(
     Ok(Redirect::to(&destination).into_response())
 }
 
+const UPDATE_SITE_SQL: &str = "
+    UPDATE wiki_moderation_settings
+    SET emergency_level=?1,public_registration_enabled=?2,public_notice=?3,version=version+1
+    WHERE id=1 AND version=?4 AND (?1<>emergency_level OR ?2<>public_registration_enabled OR ?3<>public_notice)";
+const INSERT_SITE_LOG_SQL: &str = "
+    INSERT INTO admin_site_moderation_changes
+        (actor_id,old_level,new_level,old_registration,new_registration,old_notice,new_notice,reason)
+    VALUES(?,?,?,?,?,?,?,?)";
+const RELEASE_ALL_EXCLUDED_LOCKS_SQL: &str = "
+    DELETE FROM page_edit_locks
+    WHERE NOT EXISTS (SELECT 1 FROM user_moderation_policy p
+                      WHERE p.user_id=page_edit_locks.user_id AND p.can_contribute=1)";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteModerationForm {
+    expected_version: i64,
+    emergency_level: i64,
+    registration: i64,
+    #[serde(default)]
+    public_notice: String,
+    #[serde(default)]
+    reason: String,
+    csrf: String,
+}
+
+fn normalize_public_notice(notice: &str) -> Result<&str, AppError> {
+    let notice = notice.trim();
+    if notice.encode_utf16().count() > 500
+        || notice.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(AppError::BadRequest("L'avviso deve essere su una sola riga e non superare 500 caratteri.".into()));
+    }
+    Ok(notice)
+}
+
+pub async fn site_moderation(
+    State(state): State<Arc<AppState>>, headers: HeaderMap,
+) -> Response {
+    private_response(site_moderation_inner(&state, &headers).await)
+}
+
+async fn site_moderation_inner(state: &AppState, headers: &HeaderMap) -> AppResult {
+    let user = match require_admin(state, headers).await? {
+        AdminAccess::Allowed(user) => user,
+        AdminAccess::Denied(response) => return Ok(response),
+    };
+    let mut connection = state.database.acquire().await?;
+    let settings = moderation::site_settings(&mut connection).await?;
+    drop(connection);
+    let csrf = site_moderation_form_token(headers, settings.version)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let mut context = context(&user);
+    context.insert("settings", &settings);
+    context.insert("csrf", &csrf);
+    render_with_site(state, "admin_site_moderation.html", context, &settings)
+}
+
+fn forbidden_site_moderation() -> Response {
+    (StatusCode::FORBIDDEN, "Modifica delle impostazioni di moderazione non consentita.").into_response()
+}
+
+pub async fn change_site_moderation(
+    State(state): State<Arc<AppState>>, headers: HeaderMap,
+    form: Result<Form<SiteModerationForm>, FormRejection>,
+) -> Response {
+    private_response(change_site_moderation_inner(&state, &headers, form).await)
+}
+
+async fn change_site_moderation_inner(
+    state: &AppState, headers: &HeaderMap, form: Result<Form<SiteModerationForm>, FormRejection>,
+) -> AppResult {
+    let Some(actor) = current_user(state, headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if actor.role != UserRole::Admin { return Ok(forbidden_site_moderation()); }
+    let Form(form) = form.map_err(|_| AppError::BadRequest("Modulo di moderazione del wiki non valido.".into()))?;
+    if form.expected_version < 0 ||
+        site_moderation_form_token(headers, form.expected_version).as_deref() != Some(form.csrf.as_str())
+    {
+        return Ok(forbidden_site_moderation());
+    }
+    if !(0..=3).contains(&form.emergency_level) || !matches!(form.registration, 0 | 1) {
+        return Err(AppError::BadRequest("Modalità di emergenza o preferenza di registrazione non valida.".into()));
+    }
+    let notice = normalize_public_notice(&form.public_notice)?;
+    let reason = normalize_reason(&form.reason)?;
+    let registration_enabled = form.registration == 1;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !admin_live_session(&mut tx, headers, actor.id).await? {
+        return Ok(forbidden_site_moderation());
+    }
+    let current = moderation::site_settings(&mut tx).await?;
+    if current.version != form.expected_version {
+        return Ok((StatusCode::CONFLICT, "Le impostazioni sono cambiate nel frattempo. Riapri la pagina.").into_response());
+    }
+    if current.emergency_level == form.emergency_level &&
+        current.public_registration_enabled == registration_enabled && current.public_notice == notice
+    {
+        // A no-op is harmless: no version bump and no audit record.
+        tx.rollback().await?;
+        return Ok(Redirect::to(SITE_PATH).into_response());
+    }
+    let updated = sqlx::query(UPDATE_SITE_SQL)
+        .bind(form.emergency_level).bind(registration_enabled).bind(notice).bind(form.expected_version)
+        .execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Ok((StatusCode::CONFLICT, "Le impostazioni non sono state modificate. Riapri la pagina.").into_response());
+    }
+    sqlx::query(INSERT_SITE_LOG_SQL)
+        .bind(actor.id).bind(current.emergency_level).bind(form.emergency_level)
+        .bind(current.public_registration_enabled).bind(registration_enabled)
+        .bind(&current.public_notice).bind(notice).bind(reason).execute(&mut *tx).await?;
+    // The policy view now reflects the new level within this transaction.
+    // In particular, keep leases belonging to users still authorized.
+    if current.emergency_level != form.emergency_level {
+        sqlx::query(RELEASE_ALL_EXCLUDED_LOCKS_SQL).execute(&mut *tx).await?;
+    }
+    // Existing sessions remain valid; authorization is read on each request.
+    tx.commit().await?;
+    Ok(Redirect::to(SITE_PATH).into_response())
+}
+
 const LOG_COUNT_SQL: &str = "
     SELECT (SELECT COUNT(*) FROM admin_role_changes) + (SELECT COUNT(*) FROM admin_moderation_changes)
-         + (SELECT COUNT(*) FROM admin_trust_changes)";
+         + (SELECT COUNT(*) FROM admin_trust_changes)
+         + (SELECT COUNT(*) FROM admin_site_moderation_changes)";
 const LOG_SQL: &str = "
     WITH events AS (
         SELECT id,actor_id,target_id,old_role,new_role,reason,created_at,
                'role' AS kind,NULL AS old_state,NULL AS old_suspended_until,NULL AS new_state,
-               NULL AS new_suspended_until,NULL AS old_trusted,NULL AS new_trusted
+               NULL AS new_suspended_until,NULL AS old_trusted,NULL AS new_trusted,
+               NULL AS old_level,NULL AS new_level,NULL AS old_registration,NULL AS new_registration,
+               NULL AS old_notice,NULL AS new_notice
         FROM admin_role_changes
         UNION ALL
         SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
-               'moderation',old_state,old_suspended_until,new_state,new_suspended_until,NULL,NULL
+               'moderation',old_state,old_suspended_until,new_state,new_suspended_until,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
         FROM admin_moderation_changes
         UNION ALL
         SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
-               'trust',NULL,NULL,NULL,NULL,old_trusted,new_trusted
+               'trust',NULL,NULL,NULL,NULL,old_trusted,new_trusted,NULL,NULL,NULL,NULL,NULL,NULL
         FROM admin_trust_changes
+        UNION ALL
+        SELECT id,actor_id,NULL,NULL,NULL,reason,created_at,
+               'site',NULL,NULL,NULL,NULL,NULL,NULL,old_level,new_level,old_registration,new_registration,old_notice,new_notice
+        FROM admin_site_moderation_changes
     )
     SELECT l.actor_id, a.nickname AS actor, l.target_id, t.nickname AS target,
            l.old_role, l.new_role, l.reason, l.created_at, l.kind,
-           l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until,l.old_trusted,l.new_trusted
+           l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until,l.old_trusted,l.new_trusted,
+           l.old_level,l.new_level,l.old_registration,l.new_registration,l.old_notice,l.new_notice
     FROM events l
-    JOIN users a ON a.id=l.actor_id JOIN users t ON t.id=l.target_id
+    JOIN users a ON a.id=l.actor_id LEFT JOIN users t ON t.id=l.target_id
     ORDER BY l.created_at DESC, l.kind, l.id DESC
     LIMIT ?1 OFFSET ?2";
 
@@ -752,8 +885,8 @@ const LOG_SQL: &str = "
 struct RoleLogEntry {
     actor_id: i64,
     actor: String,
-    target_id: i64,
-    target: String,
+    target_id: Option<i64>,
+    target: Option<String>,
     old_role: Option<String>,
     new_role: Option<String>,
     reason: Option<String>,
@@ -765,6 +898,12 @@ struct RoleLogEntry {
     new_suspended_until: Option<String>,
     old_trusted: Option<bool>,
     new_trusted: Option<bool>,
+    old_level: Option<i64>,
+    new_level: Option<i64>,
+    old_registration: Option<bool>,
+    new_registration: Option<bool>,
+    old_notice: Option<String>,
+    new_notice: Option<String>,
 }
 
 pub async fn role_log(
@@ -805,7 +944,7 @@ async fn role_log_inner(
     context.insert("last_result", &(offset + entries.len() as i64));
     context.insert("previous_url", &previous_url);
     context.insert("next_url", &next_url);
-    render_template(&state.tera, "admin_role_log.html", context)
+    render_template(state, "admin_role_log.html", context).await
 }
 
 #[cfg(test)]
@@ -827,6 +966,16 @@ mod tests {
         assert!(normalize_reason("prima\ndopo").is_err());
         assert!(normalize_reason("prima\u{2028}dopo").is_err());
         assert!(normalize_reason(&"🦀".repeat(126)).is_err());
+    }
+
+    #[test]
+    fn public_notice_is_plain_single_line_and_bounded() {
+        assert_eq!(normalize_public_notice("  ").unwrap(), "");
+        assert_eq!(normalize_public_notice("  Contattaci sul forum  ").unwrap(), "Contattaci sul forum");
+        assert!(normalize_public_notice(&"a".repeat(500)).is_ok());
+        assert!(normalize_public_notice(&"a".repeat(501)).is_err());
+        assert!(normalize_public_notice("prima\ndopo").is_err());
+        assert!(normalize_public_notice("prima\u{2028}dopo").is_err());
     }
 
     #[test]

@@ -30,6 +30,7 @@ def main():
         before = {t: db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
         apply(db, [p for p in MIGRATIONS if p.name == NAME])
         assert before == {t: db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
         assert db.execute(LOG_COUNT).fetchone() == (2,)
         print("PASS: additive trust audit migration preserves account state and previous logs")
 
@@ -83,7 +84,7 @@ def main():
         assert policy(6) == ("active",1,1)
         assert db.execute(LOG_COUNT).fetchone() == (7,)
         assert {e[8] for e in db.execute(LOG,(50,0))} == {"role","moderation","trust"}
-        assert all(e[13:] == (0,1) for e in db.execute(LOG,(50,0)) if e[8] == "trust")
+        assert all(e[13:15] == (0,1) for e in db.execute(LOG,(50,0)) if e[8] == "trust")
         print("PASS: filters, effective expiry, independent trust/sanctions, atomic bulk rollback and combined audit")
         # No loss of session/lease in ordinary mode when trust is removed.
         change(1,0,1,1)
