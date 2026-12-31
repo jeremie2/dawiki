@@ -167,6 +167,11 @@ pub(super) fn moderation_form_token(headers: &HeaderMap, target_id: i64, version
     session_token(headers).map(|token| token_hash(&format!("admin-moderation:{target_id}:{version}:{token}")))
 }
 
+/// Session-scoped CSRF token for individual and bulk trust changes.
+pub(super) fn trust_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-trust:{token}")))
+}
+
 /// Derives a form token distinct from the stored session hash.
 pub fn restore_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("restore:{token}")))

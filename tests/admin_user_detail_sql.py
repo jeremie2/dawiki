@@ -1,5 +1,5 @@
 """Account summaries and per-author history using the actual Rust SQL."""
-from admin_activity_sql import constant, directory, OLD, NEW
+from admin_activity_sql import constant, directory, MIGRATIONS
 from metadata_migrations import apply, assert_integrity, database
 
 ACCOUNT = constant("ACCOUNT_SQL")
@@ -12,7 +12,7 @@ def history(db, uid, offset=0):
 
 def main():
     with database() as db:
-        apply(db, OLD + NEW)
+        apply(db, MIGRATIONS)
         db.execute("""INSERT INTO users(id,nickname,email,role,password_hash,last_login_at)
             VALUES(1,'editor','editor@example.invalid','user','secret-hash','2026-12-29 12:00:00'),
                   (2,'staff','staff@example.invalid','staff',NULL,NULL),

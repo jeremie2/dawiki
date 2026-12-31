@@ -104,6 +104,8 @@ async fn main() {
         .route("/~profilo", get(routes::auth::profile))
         .route("/~admin", get(routes::admin::dashboard))
         .route("/~admin/utenti", get(routes::admin::users))
+        .route("/~admin/utenti/fiducia", post(routes::admin::change_trust)
+            .route_layer(axum::extract::DefaultBodyLimit::max(8192)))
         .route("/~admin/utenti/{id}", get(routes::admin::user_detail))
         .route("/~admin/utenti/{id}/ruolo", post(routes::admin::change_role)
             .route_layer(axum::extract::DefaultBodyLimit::max(4096)))

@@ -25,6 +25,7 @@
             <dt><strong>ID utente</strong></dt><dd>{{ account.id }}</dd>
             <dt><strong>Email</strong></dt><dd>{{ account.email }}</dd>
             <dt><strong>Ruolo</strong></dt><dd>{% if account.role == "admin" %}Admin{% elif account.role == "staff" %}Staff{% else %}Utente{% endif %}</dd>
+            <dt><strong>Fidato</strong></dt><dd>{% if moderation.is_trusted %}Sì{% else %}No{% endif %}</dd>
             <dt><strong>Stato</strong></dt><dd>{% if moderation.effective_state == "blocked" %}Bloccato{% elif moderation.effective_state == "suspended" %}Sospeso fino al <time datetime="{{ moderation.suspended_until | replace(from=" ", to="T") }}Z">{{ moderation.suspended_until }} (UTC)</time>{% else %}Attivo{% endif %}</dd>
             <dt><strong>Iscrizione</strong></dt><dd><time data-relative-date datetime="{{ account.created_at | replace(from=" ", to="T") }}Z" title="{{ account.created_at }} (UTC)">{{ account.created_at }} (UTC)</time></dd>
             <dt><strong>Ultimo login</strong></dt><dd>{% if account.last_login_at %}<time data-relative-date datetime="{{ account.last_login_at | replace(from=" ", to="T") }}Z" title="{{ account.last_login_at }} (UTC)">{{ account.last_login_at }} (UTC)</time>{% else %}Non registrato{% endif %}</dd>
@@ -64,6 +65,23 @@
             </div>
         </form>
         <p>La durata si applica solo alle sospensioni. Sospensione e blocco revocano tutte le sessioni e i blocchi di modifica dell'utente.</p>
+    </section>
+    {% endif %}
+    {% if trust_csrf %}
+    <section class="revision-notice restore-panel page-management-panel">
+        <h2>Fiducia</h2>
+        <form method="post" action="/~admin/utenti/fiducia">
+            <input type="hidden" name="csrf" value="{{ trust_csrf }}">
+            <input type="hidden" name="view" value="detail">
+            <input type="hidden" name="selected" value="{{ account.id }}:{{ moderation_version }}">
+            <input type="hidden" name="new_trusted" value="{% if moderation.is_trusted %}0{% else %}1{% endif %}">
+            <label for="trust-reason">Motivazione (facoltativa)</label>
+            <input id="trust-reason" name="reason" maxlength="250">
+            <div class="restore-actions">
+                <button type="submit" class="diff-submit">{% if moderation.is_trusted %}Revoca fiducia{% else %}Assegna fiducia{% endif %}</button>
+            </div>
+        </form>
+        <p>La fiducia non modifica il ruolo e non annulla i provvedimenti di moderazione.</p>
     </section>
     {% endif %}
     <section class="wiki-search-results" aria-label="Cronologia dei contributi">

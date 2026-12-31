@@ -38,7 +38,7 @@ def main():
         print("PASS: additive log migration preserves users and sessions")
         # The current live admin query and combined log rely on the later
         # moderation migrations; the original upgrade assertion above remains.
-        apply(db, [p for p in MIGRATIONS if NAME < p.name <= "20261231150000_create_admin_moderation_log.sql"])
+        apply(db, [p for p in MIGRATIONS if NAME < p.name <= "20261231160000_create_admin_trust_log.sql"])
         assert db.execute(COUNT).fetchone() == (0,)
 
         def live(actor, token):

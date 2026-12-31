@@ -2,6 +2,7 @@
 {% block title %}Gestione utenti - DaWiki{% endblock title %}
 {% block page_title %}Gestione utenti{% endblock page_title %}
 {% block breadcrumb %}<a href="/~admin">Amministrazione</a> / Gestione utenti{% endblock breadcrumb %}
+{% block head %}<script src="/static/js/admin_trust.js" defer></script>{% endblock head %}
 {% block content %}
 <article class="wiki-content revision-list-page">
     <form class="wiki-search-form" method="get" action="/~admin/utenti">
@@ -18,6 +19,23 @@
                 <option value="admin"{% if role_filter == "admin" %} selected{% endif %}>Admin</option>
             </select>
         </div>
+        <div class="wiki-search-field">
+            <label for="user-trust">Fidato</label>
+            <select id="user-trust" name="trust">
+                <option value="">Tutti</option>
+                <option value="1"{% if trust_filter == "1" %} selected{% endif %}>Sì</option>
+                <option value="0"{% if trust_filter == "0" %} selected{% endif %}>No</option>
+            </select>
+        </div>
+        <div class="wiki-search-field">
+            <label for="user-status">Stato</label>
+            <select id="user-status" name="status">
+                <option value="">Tutti gli stati</option>
+                <option value="active"{% if status_filter == "active" %} selected{% endif %}>Attivo</option>
+                <option value="suspended"{% if status_filter == "suspended" %} selected{% endif %}>Sospeso</option>
+                <option value="blocked"{% if status_filter == "blocked" %} selected{% endif %}>Bloccato</option>
+            </select>
+        </div>
         <input type="hidden" name="sort" value="{{ sort }}">
         <input type="hidden" name="direction" value="{{ direction }}">
         <div class="wiki-search-actions">
@@ -28,10 +46,14 @@
     <section class="wiki-search-results" aria-label="Utenti registrati">
         {% if users %}
         <p>Utenti {{ first_result }}–{{ last_result }} di {{ total }}.</p>
+        <form id="admin-trust-form" method="post" action="{{ trust_bulk_url }}">
+        <input type="hidden" name="csrf" value="{{ trust_csrf }}">
+        <input type="hidden" name="view" value="list">
         <div class="recent-changes-table">
             <table>
                 <thead>
                     <tr>
+                        {% if can_select %}<th scope="col"><label id="admin-trust-all-label" hidden><input type="checkbox" id="admin-trust-all"> Tutti</label><span id="admin-trust-select-label">Seleziona</span></th>{% endif %}
                     {% for column in columns %}
                         <th{% if column.aria_sort != "none" %} aria-sort="{{ column.aria_sort }}"{% endif %}>
                             <a href="{{ column.href }}">{{ column.label }}{% if column.aria_sort == "ascending" %} ↑{% elif column.aria_sort == "descending" %} ↓{% endif %}</a>
@@ -42,8 +64,11 @@
                 <tbody>
                     {% for account in users %}
                     <tr>
+                        {% if can_select %}<td>{% if account.role != "admin" %}<input type="checkbox" name="selected" value="{{ account.id }}:{{ account.moderation_version }}" aria-label="Seleziona {{ account.nickname }}">{% else %}—{% endif %}</td>{% endif %}
                         <td><a href="/~admin/utenti/{{ account.id }}">{{ account.nickname }}</a></td>
                         <td>{% if account.role == "admin" %}Admin{% elif account.role == "staff" %}Staff{% else %}Utente{% endif %}</td>
+                        <td>{% if account.is_trusted %}Sì{% else %}No{% endif %}</td>
+                        <td>{% if account.effective_state == "blocked" %}Bloccato{% elif account.effective_state == "suspended" %}Sospeso{% else %}Attivo{% endif %}</td>
                         <td><time data-relative-date datetime="{{ account.created_at | replace(from=" ", to="T") }}Z" title="{{ account.created_at }} (UTC)">{{ account.created_at }} (UTC)</time></td>
                         <td>{% if account.last_login_at %}<time data-relative-date datetime="{{ account.last_login_at | replace(from=" ", to="T") }}Z" title="{{ account.last_login_at }} (UTC)">{{ account.last_login_at }} (UTC)</time>{% else %}Non registrato{% endif %}</td>
                         <td>{% if account.last_contribution %}<time data-relative-date datetime="{{ account.last_contribution | replace(from=" ", to="T") }}Z" title="{{ account.last_contribution }} (UTC)">{{ account.last_contribution }} (UTC)</time>{% else %}—{% endif %}</td>
@@ -53,6 +78,19 @@
                 </tbody>
             </table>
         </div>
+        {% if can_select %}
+        <section class="revision-notice restore-panel page-management-panel">
+            <h2>Fiducia agli utenti selezionati</h2>
+            <label for="trust-reason">Motivazione (facoltativa)</label>
+            <input id="trust-reason" name="reason" maxlength="250">
+            <div class="restore-actions">
+                <button type="submit" class="diff-submit" name="new_trusted" value="1">Assegna fiducia</button>
+                <button type="submit" class="diff-submit" name="new_trusted" value="0">Revoca fiducia</button>
+            </div>
+            <p>La selezione riguarda solo questa pagina di risultati. La fiducia non modifica il ruolo e non annulla i provvedimenti di moderazione.</p>
+        </section>
+        {% endif %}
+        </form>
         <p>I contributi comprendono tutte le revisioni ancora presenti nello storico, incluse le operazioni sugli allegati e sulle pagine.</p>
         {% else %}
         <p>Nessun utente trovato.</p>

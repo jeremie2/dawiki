@@ -1,8 +1,8 @@
 //! Administrator-only user directory, role changes, sanctions and administrative log.
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use axum::{
-    extract::{rejection::{FormRejection, QueryRejection}, Form, Path, Query, State},
+    extract::{rejection::{FormRejection, QueryRejection, RawFormRejection}, Form, Path, Query, RawForm, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
@@ -11,33 +11,41 @@ use tera::Context;
 
 use crate::{app_state::AppState, error::AppError, moderation, page_path::encoded_page_url};
 use super::{
-    auth::{admin_live_session, admin_role_form_token, current_user, moderation_form_token, CurrentUser, UserRole},
+    auth::{admin_live_session, admin_role_form_token, current_user, moderation_form_token, trust_form_token, CurrentUser, UserRole},
     pages::{insert_navigation_context, render_template, AppResult},
     redirects::no_store,
 };
 
 const USERS_PATH: &str = "/~admin/utenti";
+const TRUST_PATH: &str = "/~admin/utenti/fiducia";
 const LOG_PATH: &str = "/~admin/registro";
 const PAGE_SIZE: i64 = 50;
 const COUNT_SQL: &str = "
-    SELECT COUNT(*) FROM users u
+    SELECT COUNT(*) FROM users u JOIN user_moderation_policy p ON p.user_id=u.id
     WHERE instr(lower(u.nickname), lower(?1)) > 0
-      AND (?2 = '' OR u.role = ?2)";
+      AND (?2 = '' OR u.role = ?2)
+      AND (?3 = '' OR CAST(p.is_trusted AS TEXT) = ?3)
+      AND (?4 = '' OR p.effective_state = ?4)";
 
 // SQLx requires static SQL. Bind the chosen sort key and direction;
 // numeric values remain numeric and only text uses NOCASE collation.
 const USERS_SQL: &str = "
     WITH entries AS (
         SELECT u.id, u.nickname, u.role, u.created_at, u.last_login_at,
+               p.is_trusted, p.effective_state, u.moderation_version,
                (SELECT COUNT(*) FROM page_revisions r WHERE r.author_id = u.id) AS contributions,
                (SELECT MAX(r.created_at) FROM page_revisions r WHERE r.author_id = u.id) AS last_contribution
-        FROM users u
+        FROM users u JOIN user_moderation_policy p ON p.user_id=u.id
         WHERE instr(lower(u.nickname), lower(?1)) > 0
           AND (?2 = '' OR u.role = ?2)
+          AND (?7 = '' OR CAST(p.is_trusted AS TEXT) = ?7)
+          AND (?8 = '' OR p.effective_state = ?8)
     ), sortable AS (
         SELECT *, CASE ?3
             WHEN 'nickname' THEN nickname
             WHEN 'role' THEN CASE role WHEN 'user' THEN 0 WHEN 'staff' THEN 1 ELSE 2 END
+            WHEN 'trust' THEN is_trusted
+            WHEN 'status' THEN CASE effective_state WHEN 'active' THEN 0 WHEN 'suspended' THEN 1 ELSE 2 END
             WHEN 'created' THEN created_at
             WHEN 'login' THEN last_login_at
             WHEN 'activity' THEN last_contribution
@@ -45,7 +53,8 @@ const USERS_SQL: &str = "
         END AS sort_value
         FROM entries
     )
-    SELECT nickname, role, created_at, last_login_at, contributions, last_contribution, id
+    SELECT nickname, role, created_at, last_login_at, contributions, last_contribution, id,
+           is_trusted, effective_state, moderation_version
     FROM sortable
     ORDER BY CASE WHEN ?4 = 'asc' THEN sort_value END COLLATE NOCASE ASC NULLS LAST,
              CASE WHEN ?4 = 'desc' THEN sort_value END COLLATE NOCASE DESC NULLS LAST,
@@ -93,6 +102,8 @@ async fn dashboard_inner(state: &AppState, headers: &HeaderMap) -> AppResult {
 pub struct UserQuery {
     q: String,
     role: String,
+    trust: String,
+    status: String,
     sort: String,
     direction: String,
     page: u32,
@@ -101,15 +112,17 @@ pub struct UserQuery {
 impl Default for UserQuery {
     fn default() -> Self {
         Self {
-            q: String::new(), role: String::new(), sort: "nickname".into(),
+            q: String::new(), role: String::new(), trust: String::new(), status: String::new(), sort: "nickname".into(),
             direction: "asc".into(), page: 1,
         }
     }
 }
 
-const COLUMNS: [(&str, &str); 6] = [
+const COLUMNS: [(&str, &str); 8] = [
     ("nickname", "Nickname"),
     ("role", "Ruolo"),
+    ("trust", "Fidato"),
+    ("status", "Stato"),
     ("created", "Iscrizione"),
     ("login", "Ultimo login"),
     ("activity", "Ultimo contributo"),
@@ -121,6 +134,8 @@ impl UserQuery {
         self.q = self.q.trim().to_owned();
         if self.q.encode_utf16().count() > 40 || self.q.chars().any(char::is_control)
             || !matches!(self.role.as_str(), "" | "user" | "staff" | "admin")
+            || !matches!(self.trust.as_str(), "" | "0" | "1")
+            || !matches!(self.status.as_str(), "" | "active" | "suspended" | "blocked")
             || self.page == 0
         {
             return Err(AppError::BadRequest("Parametri di ricerca utenti non validi.".into()));
@@ -137,6 +152,8 @@ impl UserQuery {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("q", &self.q)
             .append_pair("role", &self.role)
+            .append_pair("trust", &self.trust)
+            .append_pair("status", &self.status)
             .append_pair("sort", sort)
             .append_pair("direction", direction)
             .append_pair("page", &page.to_string());
@@ -169,6 +186,9 @@ struct UserEntry {
     last_login_at: Option<String>,
     last_contribution: Option<String>,
     contributions: i64,
+    is_trusted: bool,
+    effective_state: String,
+    moderation_version: i64,
 }
 
 pub async fn users(
@@ -187,14 +207,14 @@ async fn users_inner(state: &AppState, headers: &HeaderMap, form: Result<Query<U
     // Count and page use the same read snapshot.
     let mut tx = state.database.begin().await?;
     let total: i64 = sqlx::query_scalar(COUNT_SQL)
-        .bind(&form.q).bind(&form.role).fetch_one(&mut *tx).await?;
+        .bind(&form.q).bind(&form.role).bind(&form.trust).bind(&form.status).fetch_one(&mut *tx).await?;
     let offset = i64::from(form.page - 1) * PAGE_SIZE;
     if form.page > 1 && offset >= total {
         return Err(AppError::NotFound("Pagina dei risultati non disponibile.".into()));
     }
     let entries = sqlx::query_as::<_, UserEntry>(USERS_SQL)
         .bind(&form.q).bind(&form.role).bind(&form.sort).bind(&form.direction)
-        .bind(PAGE_SIZE).bind(offset)
+        .bind(PAGE_SIZE).bind(offset).bind(&form.trust).bind(&form.status)
         .fetch_all(&mut *tx).await?;
     tx.commit().await?;
 
@@ -207,6 +227,14 @@ async fn users_inner(state: &AppState, headers: &HeaderMap, form: Result<Query<U
     context.insert("columns", &form.columns());
     context.insert("q", &form.q);
     context.insert("role_filter", &form.role);
+    context.insert("trust_filter", &form.trust);
+    context.insert("status_filter", &form.status);
+    let csrf = trust_form_token(headers)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    context.insert("trust_csrf", &csrf);
+    context.insert("trust_bulk_url", &form.url(&form.sort, &form.direction, 1)
+        .replacen(USERS_PATH, TRUST_PATH, 1));
+    context.insert("can_select", &entries.iter().any(|entry| entry.role != "admin"));
     context.insert("sort", &form.sort);
     context.insert("direction", &form.direction);
     context.insert("total", &total);
@@ -352,6 +380,9 @@ async fn user_detail_inner(
             .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
         context.insert("moderation_csrf", &sanction_csrf);
         context.insert("moderation_version", &moderation_version);
+        let trust_csrf = trust_form_token(headers)
+            .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+        context.insert("trust_csrf", &trust_csrf);
     }
     context.insert("account", &account);
     context.insert("moderation", &policy);
@@ -559,22 +590,159 @@ async fn change_moderation_inner(
     Ok(Redirect::to(&format!("{USERS_PATH}/{id}")).into_response())
 }
 
+// Trust is independent of roles and individual sanctions. The same version
+// also invalidates a sanction form opened before a trust change.
+const TARGET_TRUST_SQL: &str = "SELECT role,is_trusted,moderation_version FROM users WHERE id=?";
+const UPDATE_TRUST_SQL: &str = "
+    UPDATE users SET is_trusted=?1,moderation_version=moderation_version+1
+    WHERE id=?2 AND moderation_version=?3 AND id<>?4 AND role IN ('user','staff')
+      AND is_trusted<>?1 AND ?1 IN (0,1)";
+const INSERT_TRUST_LOG_SQL: &str = "
+    INSERT INTO admin_trust_changes(actor_id,target_id,old_trusted,new_trusted,reason)
+    VALUES(?,?,?,?,?)";
+const RELEASE_EXCLUDED_LOCKS_SQL: &str = "
+    DELETE FROM page_edit_locks WHERE user_id=?1
+      AND NOT EXISTS(SELECT 1 FROM user_moderation_policy WHERE user_id=?1 AND can_contribute=1)";
+
+struct TrustForm {
+    selected: Vec<(i64, i64)>,
+    new_trusted: bool,
+    detail: bool,
+    csrf: String,
+    reason: String,
+}
+
+fn invalid_trust_form() -> AppError {
+    AppError::BadRequest("Modulo di fiducia non valido. Seleziona da 1 a 50 utenti.".into())
+}
+
+fn parse_trust_form(bytes: &[u8]) -> Result<TrustForm, AppError> {
+    let (mut csrf, mut new_trusted, mut detail, mut reason) = (None, None, None, None);
+    let mut selected = Vec::new();
+    let mut seen = HashSet::new();
+    for (key, value) in url::form_urlencoded::parse(bytes) {
+        match key.as_ref() {
+            "csrf" if csrf.is_none() => csrf = Some(value.into_owned()),
+            "new_trusted" if new_trusted.is_none() => new_trusted = Some(match value.as_ref() {
+                "1" => true, "0" => false, _ => return Err(invalid_trust_form()),
+            }),
+            "view" if detail.is_none() => detail = Some(match value.as_ref() {
+                "detail" => true, "list" => false, _ => return Err(invalid_trust_form()),
+            }),
+            "reason" if reason.is_none() => reason = Some(value.into_owned()),
+            "selected" => {
+                let (id, version) = value.split_once(':').ok_or_else(invalid_trust_form)?;
+                let id: i64 = id.parse().map_err(|_| invalid_trust_form())?;
+                let version: i64 = version.parse().map_err(|_| invalid_trust_form())?;
+                if id <= 0 || version < 0 || selected.len() >= PAGE_SIZE as usize || !seen.insert(id) {
+                    return Err(invalid_trust_form());
+                }
+                selected.push((id, version));
+            }
+            _ => return Err(invalid_trust_form()),
+        }
+    }
+    let detail = detail.ok_or_else(invalid_trust_form)?;
+    if selected.is_empty() || (detail && selected.len() != 1) {
+        return Err(invalid_trust_form());
+    }
+    Ok(TrustForm {
+        selected, detail, new_trusted: new_trusted.ok_or_else(invalid_trust_form)?,
+        csrf: csrf.ok_or_else(invalid_trust_form)?, reason: reason.unwrap_or_default(),
+    })
+}
+
+fn forbidden_trust() -> Response {
+    (StatusCode::FORBIDDEN, "Modifica della fiducia non consentita.").into_response()
+}
+
+fn stale_trust() -> Response {
+    (StatusCode::CONFLICT, "La selezione non è più aggiornata o non comporta modifiche. Riapri la pagina.").into_response()
+}
+
+pub async fn change_trust(
+    State(state): State<Arc<AppState>>, headers: HeaderMap,
+    query: Result<Query<UserQuery>, QueryRejection>, form: Result<RawForm, RawFormRejection>,
+) -> Response {
+    private_response(change_trust_inner(&state, &headers, query, form).await)
+}
+
+async fn change_trust_inner(
+    state: &AppState, headers: &HeaderMap,
+    query: Result<Query<UserQuery>, QueryRejection>, form: Result<RawForm, RawFormRejection>,
+) -> AppResult {
+    let Some(actor) = current_user(state, headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if actor.role != UserRole::Admin { return Ok(forbidden_trust()); }
+    let RawForm(bytes) = form.map_err(|_| invalid_trust_form())?;
+    let form = parse_trust_form(&bytes)?;
+    if trust_form_token(headers).as_deref() != Some(form.csrf.as_str()) {
+        return Ok(forbidden_trust());
+    }
+    let Query(mut query) = query.map_err(|_| invalid_trust_form())?;
+    query.validate()?;
+    let reason = normalize_reason(&form.reason)?;
+
+    // One atomic transaction for the entire batch, including each audit row.
+    // A stale or forbidden account anywhere in the selection rolls it all back.
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !admin_live_session(&mut tx, headers, actor.id).await? {
+        return Ok(forbidden_trust());
+    }
+    let mut changed = 0;
+    for &(id, expected_version) in &form.selected {
+        let (role, trusted, version): (String, bool, i64) = sqlx::query_as(TARGET_TRUST_SQL)
+            .bind(id).fetch_optional(&mut *tx).await?
+            .ok_or_else(|| AppError::NotFound("Utente non trovato.".into()))?;
+        if id == actor.id || !matches!(role.as_str(), "user" | "staff") {
+            return Ok(forbidden_trust());
+        }
+        if version != expected_version { return Ok(stale_trust()); }
+        if trusted == form.new_trusted { continue; }
+        let rows = sqlx::query(UPDATE_TRUST_SQL)
+            .bind(form.new_trusted).bind(id).bind(version).bind(actor.id)
+            .execute(&mut *tx).await?.rows_affected();
+        if rows != 1 { return Ok(stale_trust()); }
+        sqlx::query(INSERT_TRUST_LOG_SQL)
+            .bind(actor.id).bind(id).bind(trusted).bind(form.new_trusted).bind(reason)
+            .execute(&mut *tx).await?;
+        if !form.new_trusted {
+            sqlx::query(RELEASE_EXCLUDED_LOCKS_SQL).bind(id).execute(&mut *tx).await?;
+        }
+        changed += 1;
+    }
+    if changed == 0 { return Ok(stale_trust()); }
+    tx.commit().await?;
+    let destination = if form.detail {
+        format!("{USERS_PATH}/{}", form.selected[0].0)
+    } else {
+        query.url(&query.sort, &query.direction, 1)
+    };
+    Ok(Redirect::to(&destination).into_response())
+}
+
 const LOG_COUNT_SQL: &str = "
-    SELECT (SELECT COUNT(*) FROM admin_role_changes) + (SELECT COUNT(*) FROM admin_moderation_changes)";
+    SELECT (SELECT COUNT(*) FROM admin_role_changes) + (SELECT COUNT(*) FROM admin_moderation_changes)
+         + (SELECT COUNT(*) FROM admin_trust_changes)";
 const LOG_SQL: &str = "
     WITH events AS (
         SELECT id,actor_id,target_id,old_role,new_role,reason,created_at,
                'role' AS kind,NULL AS old_state,NULL AS old_suspended_until,NULL AS new_state,
-               NULL AS new_suspended_until
+               NULL AS new_suspended_until,NULL AS old_trusted,NULL AS new_trusted
         FROM admin_role_changes
         UNION ALL
         SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
-               'moderation',old_state,old_suspended_until,new_state,new_suspended_until
+               'moderation',old_state,old_suspended_until,new_state,new_suspended_until,NULL,NULL
         FROM admin_moderation_changes
+        UNION ALL
+        SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
+               'trust',NULL,NULL,NULL,NULL,old_trusted,new_trusted
+        FROM admin_trust_changes
     )
     SELECT l.actor_id, a.nickname AS actor, l.target_id, t.nickname AS target,
            l.old_role, l.new_role, l.reason, l.created_at, l.kind,
-           l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until
+           l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until,l.old_trusted,l.new_trusted
     FROM events l
     JOIN users a ON a.id=l.actor_id JOIN users t ON t.id=l.target_id
     ORDER BY l.created_at DESC, l.kind, l.id DESC
@@ -595,6 +763,8 @@ struct RoleLogEntry {
     old_suspended_until: Option<String>,
     new_state: Option<String>,
     new_suspended_until: Option<String>,
+    old_trusted: Option<bool>,
+    new_trusted: Option<bool>,
 }
 
 pub async fn role_log(
@@ -657,6 +827,28 @@ mod tests {
         assert!(normalize_reason("prima\ndopo").is_err());
         assert!(normalize_reason("prima\u{2028}dopo").is_err());
         assert!(normalize_reason(&"🦀".repeat(126)).is_err());
+    }
+
+    #[test]
+    fn trust_form_is_bounded_and_rejects_ambiguous_selection() {
+        let base = "csrf=token&new_trusted=1&view=list";
+        let valid = format!("{base}&selected=1%3A0&selected=2%3A7&reason=ok");
+        let form = parse_trust_form(valid.as_bytes()).unwrap();
+        assert_eq!(form.selected, vec![(1, 0), (2, 7)]);
+        assert!(form.new_trusted && !form.detail);
+        assert_eq!(form.reason, "ok");
+        for suffix in ["", "&selected=0:0", "&selected=1:-1", "&selected=1",
+            "&selected=1:0&selected=1:1", "&selected=1:0&csrf=other",
+            "&selected=1:0&new_trusted=0", "&selected=1:0&unexpected=x"] {
+            assert!(parse_trust_form(format!("{base}{suffix}").as_bytes()).is_err());
+        }
+        let mut batch = base.to_owned();
+        for id in 1..=50 { batch.push_str(&format!("&selected={id}:0")); }
+        assert_eq!(parse_trust_form(batch.as_bytes()).unwrap().selected.len(), 50);
+        batch.push_str("&selected=51:0");
+        assert!(parse_trust_form(batch.as_bytes()).is_err());
+        assert!(parse_trust_form(b"csrf=x&new_trusted=0&view=detail&selected=1:0").unwrap().detail);
+        assert!(parse_trust_form(b"csrf=x&new_trusted=0&view=detail&selected=1:0&selected=2:0").is_err());
     }
 
     #[test]

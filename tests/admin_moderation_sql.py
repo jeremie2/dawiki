@@ -33,6 +33,7 @@ def main():
         apply(db, NEW)
         assert [row[:-1] for row in db.execute("SELECT * FROM users ORDER BY id")] == original_users
         assert db.execute("SELECT moderation_version FROM users ORDER BY id").fetchall() == [(0,)] * 4
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
         assert db.execute(COUNT).fetchone() == (1,)
         assert db.execute(LOG, (50, 0)).fetchone()[8] == "role"
 

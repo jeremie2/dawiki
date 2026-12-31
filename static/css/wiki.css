@@ -512,6 +512,10 @@ button {
 .restore-panel input::placeholder { color: #aaa; }
 .restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; }
 
+#admin-trust-form .restore-actions {
+    margin-top: 12px;
+}
+
 /* Management confirmation lists are outside .wiki-content.
    Restore the indentation removed by the global reset, including sublists. */
 .page-management-panel ul {
