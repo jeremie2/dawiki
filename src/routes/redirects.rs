@@ -11,7 +11,7 @@ use tera::Context;
 
 use crate::{app_state::AppState, error::AppError, page_path::{encoded_page_url, normalize_writable_page_path}};
 use super::{
-    auth::{current_user, redirects_form_token},
+    auth::{contribution_session, current_user, redirects_form_token},
     pages::{can_edit_protected, insert_navigation_context, render_template, AppResult, HOME_PAGE_PATH},
 };
 
@@ -82,7 +82,7 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> App
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(forbidden()); }
 
     let aliases = sqlx::query_as::<_, RedirectRow>(
         "SELECT r.id,r.source_path,p.path AS target_path,r.created_at,u.nickname AS author
@@ -94,7 +94,7 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> App
     context.insert("redirects", &aliases);
     context.insert("csrf", &redirects_form_token(&headers)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    Ok(no_store(render_template(&state.tera, "page_redirects.html", context)?))
+    Ok(no_store(render_template(&state, "page_redirects.html", context).await?))
 }
 
 #[derive(Deserialize)]
@@ -117,6 +117,9 @@ pub async fn create(
     let source = normalize_alias_source(&form.source_path)?;
     let target = normalize_writable_page_path(&form.target_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(forbidden());
+    }
     if !staff_allowed(&mut tx, user.id).await? { return Ok(forbidden()); }
     if path_occupied(&mut tx, &source).await? {
         return Err(AppError::Conflict(format!("Il percorso /{source} è già occupato da una pagina o da un redirect.")));
@@ -146,6 +149,9 @@ pub async fn remove(
         redirects_form_token(&headers).as_deref() != Some(form.csrf.as_str())
     { return Ok(forbidden()); }
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(forbidden());
+    }
     if !staff_allowed(&mut tx, user.id).await? { return Ok(forbidden()); }
     // AUTOINCREMENT prevents an old form from deleting a recreated alias.
     let deleted = sqlx::query("DELETE FROM page_redirects WHERE id=?")

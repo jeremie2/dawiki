@@ -27,7 +27,7 @@ def directory(**params):
 
 
 def nicknames(body):
-    return re.findall(r'<tr>\s*<td><a href="/~admin/utenti/\d+">([^<]+)</a></td>', body)
+    return re.findall(r'<td><a href="/~admin/utenti/\d+">([^<]+)</a></td>', body)
 
 
 def case(db, _storage):
@@ -50,10 +50,10 @@ def case(db, _storage):
     assert nicknames(directory(role="staff")) == ["teststaff"]
     assert nicknames(directory(q="%", role="user")) == []
     assert nicknames(directory(sort="count", direction="desc"))[0] == "testuser"
-    for sort in ("nickname", "role", "created", "login", "activity", "count"):
+    for sort in ("nickname", "role", "trust", "status", "created", "login", "activity", "count"):
         for direction in ("asc", "desc"):
             assert len(nicknames(directory(sort=sort, direction=direction))) == 3
-    for params in ("sort=bad", "direction=bad", "role=bad", "page=0", "page=bad", "q=" + "a" * 41):
+    for params in ("sort=bad", "direction=bad", "role=bad", "trust=bad", "status=bad", "page=0", "page=bad", "q=" + "a" * 41):
         checked(USERS + "?" + params, status=400)
     checked(USERS + "?page=2", status=404)
     assert db.execute("SELECT COUNT(*) FROM users WHERE last_login_at IS NOT NULL").fetchone() == (0,)

@@ -13,7 +13,7 @@ use tera::Context;
 
 use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path, revision_store};
 use super::{
-    auth::{current_user, lifecycle_form_token},
+    auth::{contribution_session, current_user, lifecycle_form_token},
     pages::{can_edit_protected, insert_navigation_context, normalize_revision_comment, page_view_context, render_template, AppResult},
 };
 
@@ -67,7 +67,7 @@ pub async fn list(
 
     context.insert("deleted", &(staff && query.deleted == Some(1)));
     context.insert("show_page_trash", &true);
-    render_template(&state.tera, "page_trash.html", context)
+    render_template(&state, "page_trash.html", context).await
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -96,7 +96,7 @@ pub async fn show(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
-    if !can_edit_protected(user.role) {
+    if !user.can_contribute || !can_edit_protected(user.role) {
         return Ok(forbidden());
     }
     let path = normalize_page_path(&raw_path).map_err(|e| AppError::BadRequest(e.to_string()))?;
@@ -117,7 +117,7 @@ pub async fn show(
     context.insert("lifecycle_url", &format!("/~stato-pagina/{path}"));
     context.insert("csrf", &lifecycle_form_token(&headers, page.id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    Ok(no_store(render_template(&state.tera, "page_lifecycle_confirm.html", context)?))
+    Ok(no_store(render_template(&state, "page_lifecycle_confirm.html", context).await?))
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -160,6 +160,9 @@ pub async fn apply(
     }
     let trash = form.action == LifecycleAction::Trash;
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(forbidden());
+    }
     // The role may have changed since current_user() or the confirmation GET.
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND role IN ('staff', 'admin'))",

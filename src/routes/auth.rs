@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
-use axum::{extract::{Form, State}, http::{header, HeaderMap, HeaderValue, StatusCode}, response::{Html, IntoResponse, Redirect, Response}};
+use axum::{extract::{Form, State}, http::{header, HeaderMap, HeaderValue, StatusCode}, response::{IntoResponse, Redirect, Response}};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use serde::Deserialize;
 use tera::Context;
 
-use crate::{app_state::AppState, error::AppError};
-use crate::routes::pages::insert_navigation_context;
+use crate::{app_state::AppState, error::AppError, moderation::{self, SessionActor}};
+use crate::routes::pages::{insert_navigation_context, render_template, render_with_site};
 
 /// Fields submitted by the local registration form.
 #[derive(Deserialize)]
@@ -18,25 +18,49 @@ pub struct RegistrationForm {
     password: String,
 }
 
-/// Renders the registration form with the current navigation state.
+/// Render the same honest status for a visitor or expired registration form.
+async fn registration_response(
+    state: &AppState, headers: &HeaderMap, settings: &moderation::SiteSettings,
+) -> Result<Response, AppError> {
+    let mut context = Context::new();
+    let user = current_user(state, headers).await?;
+    insert_navigation_context(&mut context, user.as_ref());
+    let mut response = render_with_site(state, "registration.html", context, settings)?;
+    if !settings.registration_allowed { *response.status_mut() = StatusCode::FORBIDDEN; }
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+/// GET: no registration form when public registration is closed.
 pub async fn show_registration(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Html<String>, AppError> {
-    let mut context = Context::new();
-    let user = current_user(&state, &headers).await?;
-    insert_navigation_context(&mut context, user.as_ref());
-    let html = state.tera.render("registration.html", &context)?;
-    Ok(Html(html))
+) -> Result<Response, AppError> {
+    let mut connection = state.database.acquire().await?;
+    let settings = moderation::site_settings(&mut connection).await?;
+    drop(connection);
+    registration_response(&state, &headers, &settings).await
 }
+
+const REGISTER_SQL: &str = "
+    INSERT INTO users (nickname,email,password_hash)
+    SELECT ?1,?2,?3 FROM site_moderation_policy WHERE registration_allowed=1";
 
 /// Validates a new account and stores an Argon2 password hash.
 ///
 /// SQLite enforces nickname and email uniqueness.
 pub async fn register(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Form(form): Form<RegistrationForm>,
 ) -> Result<Response, AppError> {
+    // Refuse closed registrations before spending CPU on password hashing.
+    let mut connection = state.database.acquire().await?;
+    let settings = moderation::site_settings(&mut connection).await?;
+    drop(connection);
+    if !settings.registration_allowed {
+        return registration_response(&state, &headers, &settings).await;
+    }
     let nickname = form.nickname.trim();
     let email = form.email.trim();
 
@@ -62,20 +86,32 @@ pub async fn register(
         })?
         .to_string();
 
-    let result = sqlx::query("INSERT INTO users (nickname, email, password_hash) VALUES (?, ?, ?)")
+    // Synchronize account creation with closing the gate. A form opened
+    // earlier (or a hash calculated concurrently) is not authorization.
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    let settings = moderation::site_settings(&mut tx).await?;
+    if !settings.registration_allowed {
+        tx.rollback().await?;
+        return registration_response(&state, &headers, &settings).await;
+    }
+    let result = sqlx::query(REGISTER_SQL)
         .bind(nickname)
         .bind(email)
         .bind(password_hash)
-        .execute(&state.database)
+        .execute(&mut *tx)
         .await;
 
     match result {
-        Ok(_) => {
+        Ok(result) if result.rows_affected() == 1 => {
+            tx.commit().await?;
             let mut context = Context::new();
             context.insert("nickname", nickname);
-            let html = state.tera.render("registration_success.html", &context)?;
-            Ok((StatusCode::CREATED, Html(html)).into_response())
+            let mut response = render_template(&state, "registration_success.html", context).await?;
+            *response.status_mut() = StatusCode::CREATED;
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Ok(response)
         }
+        Ok(_) => Err(AppError::Internal("Registrazione non completata.".into())),
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
             Err(AppError::Conflict("Nickname o indirizzo email già registrato.".into()))
         }
@@ -127,6 +163,7 @@ pub struct CurrentUser {
     pub id: i64,
     pub nickname: String,
     pub role: UserRole,
+    pub can_contribute: bool,
 }
 
 /// Hashes a random session token so the database never stores its raw value.
@@ -142,6 +179,39 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
         (name == SESSION_COOKIE && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
             .then_some(value)
     })
+}
+
+/// Bind a service-layer write to the exact cookie, not an actor ID alone.
+pub(super) fn session_actor(headers: &HeaderMap, user_id: i64) -> Result<SessionActor, AppError> {
+    session_token(headers).map(|token| SessionActor::new(user_id, token_hash(token)))
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))
+}
+
+/// Check under BEGIN IMMEDIATE; combines the live session and global policy.
+pub(super) async fn contribution_session(
+    connection: &mut sqlx::SqliteConnection, headers: &HeaderMap, user_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let Some(token) = session_token(headers) else { return Ok(false); };
+    SessionActor::new(user_id, token_hash(token)).can_contribute(connection).await
+}
+
+pub(super) fn contribution_forbidden() -> Response {
+    (StatusCode::FORBIDDEN, "Sessione o permessi di contribuzione non validi.").into_response()
+}
+
+/// Token scoped to a sanction form and its displayed version.
+pub(super) fn moderation_form_token(headers: &HeaderMap, target_id: i64, version: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-moderation:{target_id}:{version}:{token}")))
+}
+
+/// Session-scoped CSRF token for individual and bulk trust changes.
+pub(super) fn trust_form_token(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-trust:{token}")))
+}
+
+/// Session- and version-scoped token for site-wide moderation settings.
+pub(super) fn site_moderation_form_token(headers: &HeaderMap, version: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-site-moderation:{version}:{token}")))
 }
 
 /// Derives a form token distinct from the stored session hash.
@@ -209,7 +279,8 @@ pub(super) fn admin_role_form_token(headers: &HeaderMap, target_id: i64, old_rol
 
 const ADMIN_SESSION_SQL: &str = "
     SELECT EXISTS(SELECT 1 FROM users u JOIN user_sessions s ON s.user_id=u.id
-        WHERE u.id=? AND s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.role='admin')";
+        JOIN user_moderation_policy p ON p.user_id=u.id
+        WHERE u.id=? AND s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.role='admin' AND p.can_contribute=1)";
 
 /// Re-check authorization under the same write guard as the mutation.
 pub(super) async fn admin_live_session(
@@ -238,16 +309,17 @@ pub async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Optio
     let Some(token) = session_token(headers) else {
         return Ok(None);
     };
-    let user = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT u.id, u.nickname, u.role FROM users u
+    let user = sqlx::query_as::<_, (i64, String, String, bool)>(
+        "SELECT u.id, u.nickname, u.role, p.can_contribute FROM users u
          JOIN user_sessions s ON s.user_id = u.id
-         WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP",
+         JOIN user_moderation_policy p ON p.user_id=u.id
+         WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP AND p.can_login=1",
     )
     .bind(token_hash(token))
     .fetch_optional(&state.database)
     .await?;
-    user.map(|(id, nickname, role)| {
-        Ok(CurrentUser { id, nickname, role: UserRole::from_db(&role)? })
+    user.map(|(id, nickname, role, can_contribute)| {
+        Ok(CurrentUser { id, nickname, role: UserRole::from_db(&role)?, can_contribute })
     }).transpose()
 }
 
@@ -255,11 +327,11 @@ pub async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Optio
 pub async fn show_login(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     let mut context = Context::new();
     let user = current_user(&state, &headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
-    Ok(Html(state.tera.render("login.html", &context)?))
+    render_template(&state, "login.html", context).await
 }
 
 /// Verifies local credentials and creates a database-backed session.
@@ -291,7 +363,20 @@ pub async fn login(
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
 
     // Record a successful login together with the session, not on page views.
-    let mut tx = state.database.begin().await?;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(policy) = moderation::account_policy(&mut tx, user_id).await? else {
+        return Err(AppError::BadRequest("Email o password non corretti.".into()));
+    };
+    if !policy.can_login {
+        let message = if policy.effective_state == "suspended" {
+            format!("Account sospeso fino al {} (UTC).", policy.suspended_until.as_deref().unwrap_or("—"))
+        } else {
+            "Account bloccato a tempo indeterminato.".into()
+        };
+        let mut response = (StatusCode::FORBIDDEN, message).into_response();
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Ok(response);
+    }
     sqlx::query(
         "INSERT INTO user_sessions (user_id, token_hash, expires_at)
          VALUES (?, ?, datetime('now', '+7 days'))",
@@ -331,7 +416,7 @@ pub async fn profile(
     context.insert("user_id", &user.id);
     context.insert("role", user.role.as_str());
     insert_navigation_context(&mut context, Some(&user));
-    Ok(Html(state.tera.render("profile.html", &context)?).into_response())
+    render_template(&state, "profile.html", context).await
 }
 
 /// Revokes the session and expires the browser cookie.

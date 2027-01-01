@@ -313,7 +313,7 @@ button {
 
 .area {
   --gap: 1.2rem;
-  --cols: 3;
+  --cols: 4;
   --min-col-width: 280px;
 
   display: grid;
@@ -505,12 +505,16 @@ button {
 
 /* Restore confirmation. */
 .restore-panel form { display: grid; gap: 10px; }
-.restore-panel input:not([type="hidden"]):not([type="checkbox"]) {
+.restore-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
     width: 100%; padding: 10px; border: 1px solid #777;
     border-radius: 6px; background: #151515; color: #e1e1e1; font: inherit;
 }
 .restore-panel input::placeholder { color: #aaa; }
 .restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; }
+
+#admin-trust-form .restore-actions {
+    margin-top: 12px;
+}
 
 /* Management confirmation lists are outside .wiki-content.
    Restore the indentation removed by the global reset, including sublists. */
@@ -537,7 +541,7 @@ button {
         --panel-accent: #cc5826;
         color-scheme: light;
     }
-    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]) {
+    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
         background: #fcfcfc;
         color: #333;
         border-color: #888;

@@ -16,7 +16,7 @@ use crate::{
     page_path::{encoded_page_url, page_title_from_path},
 };
 use super::{
-    auth::{category_form_token, category_staff_session, current_user, CurrentUser},
+    auth::{category_form_token, category_staff_session, contribution_session, current_user, CurrentUser},
     pages::{can_edit_protected, insert_navigation_context, render_template, AppResult},
     redirects::{forbidden, no_store},
 };
@@ -83,7 +83,7 @@ pub async fn index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Ap
     let mut context = context(user.as_ref());
     context.insert("category_groups", &grouped(&rows, false));
     context.insert("has_categories", &(!rows.is_empty()));
-    render_template(&state.tera, "category_index.html", context)
+    render_template(&state, "category_index.html", context).await
 }
 
 #[derive(Serialize)]
@@ -110,14 +110,14 @@ pub async fn view(
     let mut context = context(user.as_ref());
     context.insert("category", &category);
     context.insert("pages", &pages);
-    render_template(&state.tera, "category_pages.html", context)
+    render_template(&state, "category_pages.html", context).await
 }
 
 pub async fn manage(State(state): State<Arc<AppState>>, headers: HeaderMap) -> AppResult {
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(forbidden()); }
     let mut connection = state.database.acquire().await?;
     let rows = page_categories::usage(&mut connection, None, true).await?;
     drop(connection);
@@ -126,7 +126,7 @@ pub async fn manage(State(state): State<Arc<AppState>>, headers: HeaderMap) -> A
     context.insert("has_categories", &(!rows.is_empty()));
     context.insert("csrf", &category_form_token(&headers, 0)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    Ok(no_store(render_template(&state.tera, "category_management.html", context)?))
+    Ok(no_store(render_template(&state, "category_management.html", context).await?))
 }
 
 pub async fn edit_form(
@@ -135,7 +135,7 @@ pub async fn edit_form(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) { return Ok(forbidden()); }
+    if !user.can_contribute || !can_edit_protected(user.role) { return Ok(forbidden()); }
     let mut connection = state.database.acquire().await?;
     let row = page_categories::usage(&mut connection, Some(id), true).await?
         .into_iter().next().ok_or_else(|| AppError::NotFound("La categoria non esiste più.".into()))?;
@@ -145,7 +145,7 @@ pub async fn edit_form(
     context.insert("category_groups", &grouped(&[], true));
     context.insert("csrf", &category_form_token(&headers, id)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    Ok(no_store(render_template(&state.tera, "category_edit.html", context)?))
+    Ok(no_store(render_template(&state, "category_edit.html", context).await?))
 }
 
 #[derive(Deserialize)]
@@ -216,7 +216,10 @@ async fn mutate(state: &AppState, headers: &HeaderMap, mutation: Mutation) -> Ap
     // Serialize catalog edits with page edits, and re-check the live session
     // and role before touching any catalog row or association.
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
-    if !category_staff_session(&mut tx, headers, user.id).await? { return Ok(forbidden()); }
+    if !contribution_session(&mut tx, headers, user.id).await?
+        || !category_staff_session(&mut tx, headers, user.id).await? {
+        return Ok(forbidden());
+    }
 
     match mutation {
         Mutation::Create(form) => {

@@ -10,6 +10,8 @@ mod error;
 mod html_sanitizer;
 mod markdown;
 mod media_storage;
+#[allow(dead_code)] // The site settings reader is used in the next moderation steps.
+mod moderation;
 mod page_metadata;
 mod page_categories;
 mod page_path;
@@ -101,9 +103,16 @@ async fn main() {
         .route("/~login", get(routes::auth::show_login).post(routes::auth::login))
         .route("/~profilo", get(routes::auth::profile))
         .route("/~admin", get(routes::admin::dashboard))
+        .route("/~admin/moderazione", get(routes::admin::site_moderation)
+            .post(routes::admin::change_site_moderation)
+            .route_layer(axum::extract::DefaultBodyLimit::max(8192)))
         .route("/~admin/utenti", get(routes::admin::users))
+        .route("/~admin/utenti/fiducia", post(routes::admin::change_trust)
+            .route_layer(axum::extract::DefaultBodyLimit::max(8192)))
         .route("/~admin/utenti/{id}", get(routes::admin::user_detail))
         .route("/~admin/utenti/{id}/ruolo", post(routes::admin::change_role)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/~admin/utenti/{id}/moderazione", post(routes::admin::change_moderation)
             .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~admin/registro", get(routes::admin::role_log))
         .route("/~logout", post(routes::auth::logout))

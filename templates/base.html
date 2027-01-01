@@ -6,8 +6,8 @@
     <link rel="icon" type="image/png" sizes="155x155" href="/static/favicon.png">
     <title>{% block title %}DaWiki{% endblock title %}</title>
 
-    <link rel="stylesheet" href="/static/css/wiki.css?v=10">
-    <link rel="stylesheet" href="/static/css/site-header.css?v=3">
+    <link rel="stylesheet" href="/static/css/wiki.css?v=11">
+    <link rel="stylesheet" href="/static/css/site-header.css?v=4">
     <link rel="stylesheet" href="/static/css/custom-tags.css">
     <link rel="stylesheet" href="/static/css/prism.css">
 
@@ -35,13 +35,27 @@
                     <button type="submit" class="nav-text-link">Esci</button>
                 </form>
             {% else %}
-                <a href="/~registrazione">Registrati</a>
+                <a href="/~registrazione">{% if site_registration_allowed is defined and not site_registration_allowed %}{% if site_emergency_level == 0 %}Registrazione su richiesta{% else %}Registrazioni chiuse{% endif %}{% else %}Registrati{% endif %}</a>
                 <a href="/~login">Entra</a>
             {% endif %}
         </nav>
     </div>
 
 </header>
+
+{% if site_emergency_level is defined and site_emergency_level > 0 %}
+    <section class="guide-metadata-bar guide-metadata-obsolete site-moderation-notice" aria-label="Modalità provvisoria">
+        <div class="guide-metadata-versions">
+            <strong>Modalità provvisoria.</strong>
+            {% if site_emergency_level == 1 %}Contributi riservati agli utenti "fidati", allo staff e agli amministratori.
+            {% elif site_emergency_level == 2 %}Contributi riservati allo staff e agli amministratori.
+            {% else %}Contributi riservati agli amministratori.{% endif %}
+            Le registrazioni pubbliche sono chiuse.
+            {% if authenticated and not can_contribute %}<div>Il tuo account è temporaneamente in sola lettura.</div>{% endif %}
+            {% if site_public_notice %}<div>{{ site_public_notice }}</div>{% endif %}
+        </div>
+    </section>
+{% endif %}
 
 <div class="page-title-area">
     <div class="page-heading-row">
@@ -110,7 +124,7 @@
                         {% endif %}
                         <a href="/~cestino">Cestino pagine</a>
                     </div>
-                    {% if authenticated %}
+                    {% if can_contribute %}
                         <div class="page-actions-group page-actions-create">
                             <a href="/~nuova">Nuova pagina</a>
                         </div>

@@ -1,6 +1,6 @@
 //! Validated image publication and conservative replacement.
 //! The HTTP handler authenticates the session, verifies CSRF, enforces
-//! multipart/body limits and passes the actor ID.
+//! multipart/body limits and passes the exact authenticated session.
 use std::{io, io::Cursor};
 
 use image::{
@@ -15,6 +15,7 @@ use crate::{
     attachments::{self, Attachment},
     render_cache::RENDER_VERSION,
     media_storage::{self, MediaStorage},
+    moderation::SessionActor,
     revision_store,
 };
 
@@ -403,12 +404,14 @@ pub(crate) async fn record_discarded(
 async fn write_metadata(
     tx: &mut Transaction<'_, Sqlite>,
     target: Target,
-    actor_id: i64,
+    actor: &SessionActor,
     file_name: &str,
     expected: &ExpectedAttachment,
     prepared: &PreparedFile,
 ) -> Result<PublishedAttachment, PublishError> {
     // Serialization is provided by BEGIN IMMEDIATE in publish().
+    if !actor.can_contribute(tx).await? { return Err(PublishError::Forbidden); }
+    let actor_id = actor.user_id;
     let current = resolve_target(tx, target, actor_id, file_name).await?;
     check_expected(tx, current.as_ref(), expected).await?;
     let id = match &current {
@@ -466,7 +469,7 @@ async fn publish_target(
     database: &SqlitePool,
     storage: &MediaStorage,
     target: Target,
-    actor_id: i64,
+    actor: &SessionActor,
     file_name: &str,
     expected: ExpectedAttachment,
     data: Vec<u8>,
@@ -481,7 +484,8 @@ async fn publish_target(
     // Reject unauthorized and already-stale requests before expensive work.
     {
         let mut tx = database.begin().await?;
-        let current = resolve_target(&mut tx, target, actor_id, file_name).await?;
+        if !actor.can_contribute(&mut tx).await? { return Err(PublishError::Forbidden); }
+        let current = resolve_target(&mut tx, target, actor.user_id, file_name).await?;
         check_expected(&mut tx, current.as_ref(), &expected).await?;
         tx.commit().await?;
     }
@@ -506,7 +510,7 @@ async fn publish_target(
         }
     };
 
-    match write_metadata(&mut tx, target, actor_id, file_name, &expected, &prepared).await {
+    match write_metadata(&mut tx, target, actor, file_name, &expected, &prepared).await {
         Ok(result) => {
             // On COMMIT error the outcome may be unknown. Never unlink the blob.
             tx.commit().await.map_err(PublishError::CommitUncertain)?;
@@ -524,24 +528,25 @@ async fn publish_target(
 }
 
 pub async fn publish(
-    database: &SqlitePool, storage: &MediaStorage, page_id: i64, actor_id: i64,
+    database: &SqlitePool, storage: &MediaStorage, page_id: i64, actor: &SessionActor,
     file_name: &str, expected: ExpectedAttachment, data: Vec<u8>,
 ) -> Result<PublishedAttachment, PublishError> {
-    publish_target(database, storage, Target::Page(page_id), actor_id, file_name, expected, data).await
+    publish_target(database, storage, Target::Page(page_id), actor, file_name, expected, data).await
 }
 
 pub async fn archive_publish(
-    database: &SqlitePool, storage: &MediaStorage, id: i64, actor_id: i64,
+    database: &SqlitePool, storage: &MediaStorage, id: i64, actor: &SessionActor,
     file_name: &str, confirmation: ReplacementConfirmation, data: Vec<u8>,
 ) -> Result<PublishedAttachment, PublishError> {
     // No implicit creation nor unconfirmed upload in the archive.
-    publish_target(database, storage, Target::Detached(id), actor_id, file_name,
+    publish_target(database, storage, Target::Detached(id), actor, file_name,
         ExpectedAttachment::Confirmed(confirmation), data).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::moderation::{seed_test_sessions, test_actor};
     use crate::{app_state::AppState, media_storage::TestDirectory, routes::media};
     use axum::{body::to_bytes, extract::{Path, State}, http::StatusCode, Extension};
     use image::{DynamicImage, Frame, Rgb, RgbImage, Rgba, RgbaImage, codecs::gif::GifEncoder};
@@ -662,6 +667,7 @@ mod tests {
              (2,'staff','staff@example.invalid','staff'),
              (3,'admin','admin@example.invalid','admin')",
         ).execute(&db).await.unwrap();
+        seed_test_sessions(&db).await;
         sqlx::query(
             "INSERT INTO pages (id,path,title,markdown,is_protected) VALUES
              (1,'Owner','Owner','',0), (2,'Protected','Protected','',1),
@@ -702,25 +708,25 @@ mod tests {
         let temp = TestDirectory::new();
         let (db, storage) = fixture(&temp).await;
         let data = png(3);
-        assert!(matches!(publish(&db, &storage, 2, 1, "x.png", ExpectedAttachment::Empty, data.clone()).await,
+        assert!(matches!(publish(&db, &storage, 2, &test_actor(1), "x.png", ExpectedAttachment::Empty, data.clone()).await,
             Err(PublishError::Forbidden)));
-        assert!(matches!(publish(&db, &storage, 1, 999, "x.png", ExpectedAttachment::Empty, data.clone()).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(999), "x.png", ExpectedAttachment::Empty, data.clone()).await,
             Err(PublishError::Forbidden)));
-        assert!(matches!(publish(&db, &storage, 999, 1, "x.png", ExpectedAttachment::Empty, data.clone()).await,
+        assert!(matches!(publish(&db, &storage, 999, &test_actor(1), "x.png", ExpectedAttachment::Empty, data.clone()).await,
             Err(PublishError::PageNotFound)));
-        assert!(matches!(publish(&db, &storage, 1, 1, "../x.png", ExpectedAttachment::Empty, data.clone()).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "../x.png", ExpectedAttachment::Empty, data.clone()).await,
             Err(PublishError::InvalidName)));
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, vec![0; 1024 * 1024 + 1]).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, vec![0; 1024 * 1024 + 1]).await,
             Err(PublishError::UploadSize)));
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, Vec::new()).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, Vec::new()).await,
             Err(PublishError::UploadSize)));
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, b"not an image".to_vec()).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, b"not an image".to_vec()).await,
             Err(PublishError::InvalidImage)));
         assert_eq!(blob_count(&temp), 0);
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments").fetch_one(&db).await.unwrap();
         assert_eq!(count, 0);
-        let staff = publish(&db, &storage, 2, 2, "x.png", ExpectedAttachment::Empty, data.clone()).await.unwrap();
-        let admin = publish(&db, &storage, 2, 3, "other.png", ExpectedAttachment::Empty, data).await.unwrap();
+        let staff = publish(&db, &storage, 2, &test_actor(2), "x.png", ExpectedAttachment::Empty, data.clone()).await.unwrap();
+        let admin = publish(&db, &storage, 2, &test_actor(3), "other.png", ExpectedAttachment::Empty, data).await.unwrap();
         assert_eq!(active(&db, staff.id).await.active_uploaded_by, Some(2));
         assert_eq!(active(&db, admin.id).await.active_uploaded_by, Some(3));
         db.close().await;
@@ -730,7 +736,7 @@ mod tests {
     async fn confirmed_replacement_requires_current_usage_and_active_blob() {
         let temp = TestDirectory::new();
         let (db, storage) = fixture(&temp).await;
-        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
+        let first = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
         assert!(matches!(replacement_preview(&db, 1, 1, "x.png", "session-a").await,
             Err(PublishError::ReferenceIndexIncomplete)));
         sqlx::query("UPDATE pages SET render_version=?,html='',toc_html=''")
@@ -740,13 +746,13 @@ mod tests {
         let confirmed = |token: &str, scope: &str| ExpectedAttachment::Confirmed(ReplacementConfirmation {
             token: token.to_owned(), session_scope: scope.to_owned(),
         });
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png",
             confirmed(&preview.token, "session-b"), png(2)).await, Err(PublishError::Conflict)));
 
         // A newly referring guide must force a fresh confirmation.
         sqlx::query("INSERT INTO attachment_references(page_id,attachment_id,file_name) VALUES(3,?,'x.png')")
             .bind(first.id).execute(&db).await.unwrap();
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png",
             confirmed(&preview.token, "session-a"), png(2)).await, Err(PublishError::Conflict)));
         let current = replacement_preview(&db, 1, 1, "x.png", "session-a").await.unwrap();
         assert_ne!(current.token, preview.token);
@@ -757,20 +763,20 @@ mod tests {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
         sqlx::query("DELETE FROM attachment_references WHERE page_id=3").execute(&mut *tx).await.unwrap();
         let prepared = PreparedFile { key: "f".repeat(64), media_type: "image/png", size: 100 };
-        assert!(matches!(write_metadata(&mut tx, Target::Page(1), 1, "x.png",
+        assert!(matches!(write_metadata(&mut tx, Target::Page(1), &test_actor(1), "x.png",
             &confirmed(&current.token, "session-a"), &prepared).await, Err(PublishError::Conflict)));
         tx.rollback().await.unwrap();
 
         assert!(trash(&db, first.id).await.is_empty());
         assert_eq!(blob_count(&temp), 1);
-        let second = publish(&db, &storage, 1, 1, "x.png",
+        let second = publish(&db, &storage, 1, &test_actor(1), "x.png",
             confirmed(&current.token, "session-a"), png(2)).await.unwrap();
         assert_eq!(second.id, first.id);
         assert!(second.replaced);
         assert_eq!(public_bytes(&db, &storage, second.id, "x.png").await, png(2));
         assert_eq!(trash(&db, first.id).await[0].storage_key, first.storage_key);
         assert_eq!(blob_count(&temp), 2);
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png",
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png",
             confirmed(&current.token, "session-a"), png(3)).await, Err(PublishError::Conflict)));
         assert_eq!(blob_count(&temp), 2);
         db.close().await;
@@ -797,7 +803,7 @@ mod tests {
         let lease = edit_locks::acquire(&mut conn, 1, 1, 1).await.unwrap().unwrap();
         drop(conn);
 
-        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
+        let first = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
         let snapshot: (String, String, String, i64, i64, i64, String, String) = sqlx::query_as(
             "SELECT r.title, r.markdown, r.revision_kind, r.author_id, r.forum_topic_id,
                     r.revision_number, r.comment, v.version
@@ -819,7 +825,7 @@ mod tests {
         ).fetch_one(&db).await.unwrap();
         assert_eq!(timestamp, cached.4);
 
-        publish(&db, &storage, 1, 2, "x.png", expected(&first), png(2)).await.unwrap();
+        publish(&db, &storage, 1, &test_actor(2), "x.png", expected(&first), png(2)).await.unwrap();
         let comment: String = sqlx::query_scalar(
             "SELECT comment FROM page_revisions WHERE page_id=1 AND revision_number=3",
         ).fetch_one(&db).await.unwrap();
@@ -864,7 +870,7 @@ mod tests {
             .execute(&db).await.unwrap();
         let original: String = sqlx::query_scalar("SELECT updated_at FROM pages WHERE id=1")
             .fetch_one(&db).await.unwrap();
-        let result = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await;
+        let result = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, png(1)).await;
         assert!(matches!(result, Err(PublishError::Database(_))));
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments")
             .fetch_one(&db).await.unwrap();
@@ -885,19 +891,19 @@ mod tests {
         let (db, storage) = fixture(&temp).await;
         let old_data = png(10);
         let new_data = png(50);
-        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, old_data.clone()).await.unwrap();
+        let first = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, old_data.clone()).await.unwrap();
         assert!(!first.replaced);
         let original = active(&db, first.id).await;
         sqlx::query("INSERT INTO attachment_references VALUES(3,?,'x.png')")
             .bind(first.id).execute(&db).await.unwrap();
         assert_eq!(public_bytes(&db, &storage, first.id, "x.png").await, old_data);
-        assert!(matches!(publish(&db, &storage, 1, 2, "x.png", ExpectedAttachment::Empty, new_data.clone()).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(2), "x.png", ExpectedAttachment::Empty, new_data.clone()).await,
             Err(PublishError::Conflict)));
-        assert!(matches!(publish(&db, &storage, 1, 2, "x.png", expected(&first), b"bad".to_vec()).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(2), "x.png", expected(&first), b"bad".to_vec()).await,
             Err(PublishError::InvalidImage)));
         assert_eq!(blob_count(&temp), 1);
 
-        let second = publish(&db, &storage, 1, 2, "x.png", expected(&first), new_data.clone()).await.unwrap();
+        let second = publish(&db, &storage, 1, &test_actor(2), "x.png", expected(&first), new_data.clone()).await.unwrap();
         assert!(second.replaced);
         assert_eq!(first.id, second.id);
         assert_ne!(first.storage_key, second.storage_key);
@@ -916,7 +922,7 @@ mod tests {
         let refs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachment_references WHERE attachment_id=?")
             .bind(first.id).fetch_one(&db).await.unwrap();
         assert_eq!(refs, 1);
-        assert!(matches!(publish(&db, &storage, 1, 1, "x.png", expected(&first), png(80)).await,
+        assert!(matches!(publish(&db, &storage, 1, &test_actor(1), "x.png", expected(&first), png(80)).await,
             Err(PublishError::Conflict)));
         assert_eq!(blob_count(&temp), 2);
         db.close().await;
@@ -934,8 +940,8 @@ mod tests {
             "INSERT INTO attachment_trash(attachment_id,storage_key,media_type,size_bytes,uploaded_at)
              VALUES(?,?,'image/png',?,CURRENT_TIMESTAMP)",
         ).bind(inactive_id).bind(&previous).bind(png(4).len() as i64).execute(&db).await.unwrap();
-        let active = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(5)).await.unwrap();
-        let other = publish(&db, &storage, 3, 1, "x.png", ExpectedAttachment::Empty, png(9)).await.unwrap();
+        let active = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, png(5)).await.unwrap();
+        let other = publish(&db, &storage, 3, &test_actor(1), "x.png", ExpectedAttachment::Empty, png(9)).await.unwrap();
         assert_eq!(active.id, inactive_id);
         assert!(!active.replaced);
         assert_ne!(other.id, inactive_id);
@@ -950,12 +956,12 @@ mod tests {
         let temp = TestDirectory::new();
         let (db, storage) = fixture(&temp).await;
         let original_data = png(1);
-        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, original_data.clone()).await.unwrap();
+        let first = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, original_data.clone()).await.unwrap();
         sqlx::query(
             "CREATE TRIGGER test_fail_trash BEFORE INSERT ON attachment_trash
              BEGIN SELECT RAISE(ABORT, 'test failure'); END",
         ).execute(&db).await.unwrap();
-        let result = publish(&db, &storage, 1, 2, "x.png", expected(&first), png(2)).await;
+        let result = publish(&db, &storage, 1, &test_actor(2), "x.png", expected(&first), png(2)).await;
         assert!(matches!(result, Err(PublishError::Database(_))));
         assert_eq!(active(&db, first.id).await.active_storage_key, Some(first.storage_key));
         assert!(trash(&db, first.id).await.is_empty());
@@ -968,10 +974,12 @@ mod tests {
     async fn concurrent_confirmations_only_publish_once() {
         let temp = TestDirectory::new();
         let (db, storage) = fixture(&temp).await;
-        let first = publish(&db, &storage, 1, 1, "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
+        let first = publish(&db, &storage, 1, &test_actor(1), "x.png", ExpectedAttachment::Empty, png(1)).await.unwrap();
+        let actor1 = test_actor(1);
+        let actor2 = test_actor(2);
         let (left, right) = tokio::join!(
-            publish(&db, &storage, 1, 1, "x.png", expected(&first), png(2)),
-            publish(&db, &storage, 1, 2, "x.png", expected(&first), png(3)),
+            publish(&db, &storage, 1, &actor1, "x.png", expected(&first), png(2)),
+            publish(&db, &storage, 1, &actor2, "x.png", expected(&first), png(3)),
         );
         let winner = match (left, right) {
             (Ok(winner), Err(PublishError::Conflict)) | (Err(PublishError::Conflict), Ok(winner)) => winner,
@@ -981,6 +989,42 @@ mod tests {
         assert_eq!(active(&db, first.id).await.active_storage_key, Some(winner.storage_key));
         assert_eq!(trash(&db, first.id).await.len(), 1);
         assert_eq!(blob_count(&temp), 2);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn revoked_session_cannot_publish_after_new_login() {
+        let temp = TestDirectory::new();
+        let (db, storage) = fixture(&temp).await;
+        let actor = test_actor(1);
+        let mut connection = db.acquire().await.unwrap();
+        assert!(actor.can_contribute(&mut connection).await.unwrap());
+        drop(connection);
+
+        // A legitimate request passed the initial check and prepared a blob.
+        let data = png(1);
+        let prepared = PreparedFile { key: storage.store(&data).unwrap(), size: data.len() as i64, media_type: "image/png" };
+        // Its session was revoked, then the account was reinstated and logged
+        // in again. Account/role checks alone would now incorrectly pass.
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        sqlx::query("UPDATE users SET moderation_state='blocked' WHERE id=1").execute(&mut *tx).await.unwrap();
+        sqlx::query("DELETE FROM user_sessions WHERE user_id=1").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("UPDATE users SET moderation_state='active' WHERE id=1").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO user_sessions(user_id,token_hash,expires_at) VALUES(1,'new-session',datetime('now','+1 day'))")
+            .execute(&db).await.unwrap();
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert!(matches!(
+            write_metadata(&mut tx, Target::Page(1), &actor, "denied.png", &ExpectedAttachment::Empty, &prepared).await,
+            Err(PublishError::Forbidden)
+        ));
+        tx.rollback().await.unwrap();
+        discard_new(&storage, &prepared.key).await;
+        assert_eq!(blob_count(&temp), 0);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments").fetch_one(&db).await.unwrap();
+        assert_eq!(count, 0);
+        let new_actor = SessionActor::new(1, "new-session".into());
+        publish(&db, &storage, 1, &new_actor, "allowed.png", ExpectedAttachment::Empty, data).await.unwrap();
         db.close().await;
     }
 
@@ -997,7 +1041,7 @@ mod tests {
         let prepared = PreparedFile { key: storage.store(&data).unwrap(), size: data.len() as i64, media_type: "image/png" };
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert!(matches!(
-            write_metadata(&mut tx, Target::Page(1), 1, "x.png", &ExpectedAttachment::Empty, &prepared).await,
+            write_metadata(&mut tx, Target::Page(1), &test_actor(1), "x.png", &ExpectedAttachment::Empty, &prepared).await,
             Err(PublishError::Forbidden)
         ));
         tx.rollback().await.unwrap();

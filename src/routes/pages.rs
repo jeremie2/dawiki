@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tera::Context;
 
 use crate::app_state::AppState;
-use crate::routes::auth::{current_user, restore_form_token, UserRole};
+use crate::routes::auth::{contribution_forbidden, contribution_session, current_user, restore_form_token, UserRole};
 use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
@@ -135,7 +135,7 @@ pub async fn view_recent_changes(
     insert_navigation_context(&mut context, user.as_ref());
     context.insert("changes", &changes);
     context.insert("show_recent_changes", &true);
-    render_template(&state.tera, "page_recent_changes.html", context)
+    render_template(&state, "page_recent_changes.html", context).await
 }
 
 /// Lists revisions of a public page, newest first.
@@ -176,17 +176,17 @@ pub async fn view_history(
     context.insert("show_history", &true);
     context.insert("is_protected", &(is_protected != 0));
     context.insert("can_edit_page", &user.as_ref().is_some_and(|u| {
-        can_edit_restricted(u.role, write_restricted)
+        u.can_contribute && can_edit_restricted(u.role, write_restricted)
     }));
     context.insert("page_trashed_at", &trashed_at);
     context.insert("page_trash_reason", &trash_reason);
-    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| can_edit_protected(u.role)));
+    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| u.can_contribute && can_edit_protected(u.role)));
     context.insert("revisions", &revisions);
     if revisions.len() >= 2 {
         context.insert("diff_old", &revisions[1].revision_number);
         context.insert("diff_new", &revisions[0].revision_number);
     }
-    render_template(&state.tera, "page_history.html", context)
+    render_template(&state, "page_history.html", context).await
 }
 
 /// A saved snapshot and its metadata, independent of the current page content.
@@ -244,7 +244,7 @@ pub async fn view_revision(
     let user = current_user(&state, &headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
     if revision.revision_number < revision.current_revision && user.as_ref().is_some_and(|u| {
-        can_edit_restricted(u.role, revision.write_restricted)
+        u.can_contribute && can_edit_restricted(u.role, revision.write_restricted)
     }) {
         context.insert("restore_url", &format!("/~ripristina/{number}/{path}"));
     }
@@ -254,7 +254,7 @@ pub async fn view_revision(
     context.insert("revision", &revision);
     context.insert("page_metadata", &metadata.view());
     context.insert("page_categories", &page_categories::links(metadata.categories()));
-    render_template(&state.tera, "page_view.html", context)
+    render_template(&state, "page_view.html", context).await
 }
 
 /// Confirmation fields are checked again on submission.
@@ -292,6 +292,7 @@ pub async fn show_restore_form(
     let Some((page_id, title, protection, current)) = row else {
         return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
     };
+    if !user.can_contribute { return Ok(contribution_forbidden()); }
     if !can_edit_restricted(user.role, protection) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
@@ -299,6 +300,7 @@ pub async fn show_restore_form(
     if let Some(lock) = edit_locks::active_lock(&mut connection, page_id).await? {
         return Ok((StatusCode::CONFLICT, format!("Pagina in modifica da {}. Riprova più tardi.", lock.nickname)).into_response());
     }
+    drop(connection);
     if number >= current {
         return Ok(Redirect::to(&format!("/~storico/{path}")).into_response());
     }
@@ -312,7 +314,7 @@ pub async fn show_restore_form(
     context.insert("csrf", &restore_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
     context.insert("restore_url", &format!("/~ripristina/{number}/{path}"));
     context.insert("revision_url", &format!("/~revisione/{number}/{path}"));
-    render_template(&state.tera, "page_restore.html", context)
+    render_template(&state, "page_restore.html", context).await
 }
 
 /// Restore a snapshot atomically, without changing historical rows.
@@ -332,9 +334,11 @@ pub async fn restore_revision(
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let automatic = format!("Ripristinata la revisione {number}");
     let comment = normalize_revision_comment(&form.comment)?.unwrap_or(&automatic);
-    let mut tx = state.database.begin().await?;
-    // A guarded no-op UPDATE is the first write, even if the snapshots match.
-    // It serializes SQLite writers before reading and comparing the snapshots.
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
+    // Guard the page identity, revision and ACL under the same write transaction.
     let guarded = sqlx::query_scalar::<_, i64>(RESTORE_GUARD_SQL)
         .bind(&path).bind(form.page_id).bind(user.id)
         .bind(form.expected_revision).bind(number)
@@ -487,7 +491,7 @@ pub async fn view_diff(
         .map(|c| c.name.as_str()).collect();
     context.insert("categories_added", &added_categories);
     context.insert("categories_removed", &removed_categories);
-    render_template(&state.tera, "page_diff.html", context)
+    render_template(&state, "page_diff.html", context).await
 }
 
 #[cfg(test)]
@@ -604,15 +608,15 @@ async fn view_page_by_path(
     }
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
-    let allowed = user.as_ref().is_some_and(|u| can_edit_restricted(u.role, page.write_restricted));
+    let allowed = user.as_ref().is_some_and(|u| u.can_contribute && can_edit_restricted(u.role, page.write_restricted));
     context.insert("page_actions_visible", &true);
     context.insert("can_edit_page", &allowed);
     context.insert("is_protected", &(page.is_protected != 0));
     context.insert("page_trashed_at", &page.trashed_at);
     context.insert("page_trash_reason", &page.trash_reason);
-    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| can_edit_protected(u.role)));
+    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| u.can_contribute && can_edit_protected(u.role)));
 
-    render_template(&state.tera, if show_source { "page_source.html" } else { "page_view.html" }, context)
+    render_template(state, if show_source { "page_source.html" } else { "page_view.html" }, context).await
 }
 
 /// Shows the creation editor to authenticated users.
@@ -623,6 +627,7 @@ pub async fn show_create_form(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
+    if !user.can_contribute { return Ok(contribution_forbidden()); }
     let mut connection = state.database.acquire().await?;
     let editor_metadata = page_metadata::EditorMetadata::load(
         &mut connection, &page_metadata::PageMetadata::default(),
@@ -639,7 +644,7 @@ pub async fn show_create_form(
     context.insert("recent_comments", &recent_comments);
     insert_navigation_context(&mut context, Some(&user));
 
-    let mut response = render_template(&state.tera, "page_editor.html", context)?;
+    let mut response = render_template(&state, "page_editor.html", context).await?;
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
 }
@@ -653,6 +658,9 @@ pub async fn create_page(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per creare pagine.").into_response());
     };
+    // Early denial avoids rendering untrusted submissions during an emergency.
+    // The transactional check below remains authoritative.
+    if !user.can_contribute { return Ok(contribution_forbidden()); }
     let path = normalize_writable_page_path(&payload.path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
@@ -662,6 +670,9 @@ pub async fn create_page(
 
     // The page, its rendering and its first revision must be committed together.
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
     if redirects::alias_exists(&mut tx, &path).await? {
         return Err(AppError::Conflict(format!("Il percorso /{path} è occupato da un redirect.")));
     }
@@ -807,15 +818,30 @@ pub(super) fn page_editor_context(
 }
 
 /// Renders a Tera template as an HTTP response.
-pub(super) fn render_template(
-    tera: &tera::Tera,
+pub(super) async fn render_template(
+    state: &AppState,
     template_name: &str,
     context: Context,
 ) -> AppResult {
-    tera.render(template_name, &context)
-        .map(Html)
-        .map(IntoResponse::into_response)
-        .map_err(|error| AppError::Internal(error.to_string()))
+    let mut connection = state.database.acquire().await?;
+    let settings = crate::moderation::site_settings(&mut connection).await?;
+    drop(connection);
+    render_with_site(state, template_name, context, &settings)
+}
+
+/// Render with a previously read settings snapshot (e.g. registration or admin).
+pub(super) fn render_with_site(
+    state: &AppState,
+    template_name: &str,
+    mut context: Context,
+    settings: &crate::moderation::SiteSettings,
+) -> AppResult {
+    settings.insert_public_context(&mut context);
+    let html = state.tera.render(template_name, &context)?;
+    let mut response = Html(html).into_response();
+    // HTML contains live session navigation and moderation settings.
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    Ok(response)
 }
 
 /// Staff and administrators may edit pages marked as protected.
@@ -884,10 +910,11 @@ mod breadcrumb_tests {
 /// Adds session-dependent navigation data to a Tera context.
 pub fn insert_navigation_context(context: &mut Context, user: Option<&crate::routes::auth::CurrentUser>) {
     context.insert("authenticated", &user.is_some());
+    context.insert("can_contribute", &user.is_some_and(|u| u.can_contribute));
     context.insert("can_manage_users", &user.is_some_and(|u| u.role == UserRole::Admin));
-    context.insert("can_manage_redirects", &user.is_some_and(|u| can_edit_protected(u.role)));
+    context.insert("can_manage_redirects", &user.is_some_and(|u| u.can_contribute && can_edit_protected(u.role)));
     context.insert("can_manage_archive", &user.is_some_and(|u| can_edit_protected(u.role)));
-    context.insert("can_manage_categories", &user.is_some_and(|u| can_edit_protected(u.role)));
+    context.insert("can_manage_categories", &user.is_some_and(|u| u.can_contribute && can_edit_protected(u.role)));
     if let Some(user) = user {
         context.insert("current_nickname", &user.nickname);
         context.insert("personal_page_url", &format!("/{}", user.nickname));

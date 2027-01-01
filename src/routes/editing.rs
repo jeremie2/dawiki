@@ -13,7 +13,7 @@ use crate::{app_state::AppState, edit_locks, error::AppError, page_path::{normal
     page_metadata::{self, EditorMetadata, MetadataInput}, revision_store};
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use super::{
-    auth::{current_user, edit_form_token},
+    auth::{contribution_forbidden, contribution_session, current_user, edit_form_token, session_actor},
     pages::{
         can_edit_restricted, insert_navigation_context,
         normalize_custom_title, normalize_revision_comment, page_editor_context, render_template,
@@ -44,6 +44,7 @@ pub async fn show_edit_form(
     let Some((page_id, title, markdown, protection, base_revision)) = row else {
         return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
     };
+    if !user.can_contribute { return Ok(contribution_forbidden()); }
     if !can_edit_restricted(user.role, protection) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
@@ -64,7 +65,7 @@ pub async fn show_edit_form(
     context.insert("edit_page_id", &page_id);
     context.insert("edit_base_revision", &base_revision);
     context.insert("edit_csrf", &edit_form_token(&headers).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?);
-    let mut response = render_template(&state.tera, "page_editor.html", context)?;
+    let mut response = render_template(&state, "page_editor.html", context).await?;
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
 }
@@ -104,8 +105,13 @@ pub async fn acquire_lock(
     if edit_form_token(&headers).as_deref() != Some(request.csrf.as_str()) {
         return Ok((StatusCode::FORBIDDEN, "Sessione non valida. Riapri l’editor.").into_response());
     }
-    let mut connection = state.database.acquire().await?;
-    match edit_locks::acquire(&mut connection, request.page_id, user.id, request.base_revision).await? {
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
+    let lease = edit_locks::acquire(&mut tx, request.page_id, user.id, request.base_revision).await?;
+    tx.commit().await?;
+    match lease {
         Some(lease) => Ok(Json(LockResponse {
             token: lease.token,
             base_revision: lease.base_revision,
@@ -113,6 +119,7 @@ pub async fn acquire_lock(
             duration_seconds: edit_locks::LOCK_DURATION_SECONDS,
         }).into_response()),
         None => {
+            let mut connection = state.database.acquire().await?;
             match edit_locks::active_lock(&mut connection, request.page_id).await? {
                 Some(lock) => {
                     // SQLite stores UTC without an offset. Send an unambiguous
@@ -157,8 +164,13 @@ pub async fn renew_lock(
     if edit_form_token(&headers).as_deref() != Some(request.csrf.as_str()) {
         return Ok((StatusCode::FORBIDDEN, "Sessione non valida. Conserva il testo prima di riaprire l’editor.").into_response());
     }
-    let mut connection = state.database.acquire().await?;
-    match edit_locks::renew(&mut connection, request.page_id, user.id, &request.token).await? {
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
+    let renewal = edit_locks::renew(&mut tx, request.page_id, user.id, &request.token).await?;
+    tx.commit().await?;
+    match renewal {
         Some(expires_at) => Ok(Json(RenewalResponse {
             expires_at,
             duration_seconds: edit_locks::LOCK_DURATION_SECONDS,
@@ -179,8 +191,12 @@ pub async fn release_lock(
     if edit_form_token(&headers).as_deref() != Some(request.csrf.as_str()) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    let mut connection = state.database.acquire().await?;
-    edit_locks::release(&mut connection, request.page_id, user.id, &request.token).await?;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !session_actor(&headers, user.id)?.is_live(&mut tx).await? {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    edit_locks::release(&mut tx, request.page_id, user.id, &request.token).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -209,6 +225,8 @@ pub async fn update_page(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login per modificare pagine.").into_response());
     };
+    // Avoid preparing a new render for an account already in read-only mode.
+    if !user.can_contribute { return Ok(contribution_forbidden()); }
     if edit_form_token(&headers).as_deref() != Some(payload.csrf.as_str()) {
         return Ok((StatusCode::FORBIDDEN, "Sessione non valida. Conserva il testo e riapri l’editor.").into_response());
     }
@@ -227,9 +245,12 @@ pub async fn update_page(
     ).bind(payload.page_id).bind(&payload.markdown).bind(RENDER_VERSION)
         .fetch_one(&state.database).await?;
     let prepared = if reuse_cache { None } else { Some(PreparedRender::new(&payload.markdown)?) };
-    let mut tx = state.database.begin().await?;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(contribution_forbidden());
+    }
 
-    // This DELETE is the first write. SQLite serializes competing writers.
+    // Consume the lease only after checking the exact live session.
     let Some(page_id) = edit_locks::consume_for_save(
         &mut tx, payload.page_id, user.id, &payload.token, payload.base_revision, &path,
     ).await? else {

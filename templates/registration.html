@@ -2,6 +2,7 @@
 {% block title %}Registrazione - DaWiki{% endblock title %}
 {% block page_title %}Registrazione{% endblock page_title %}
 {% block content %}
+{% if site_registration_allowed %}
 <h2>Crea un account di prova</h2>
 <form method="post" action="/~registrazione">
     <p><label for="nickname">Nickname</label><br>
@@ -12,4 +13,18 @@
     <input id="password" name="password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required></p>
     <button type="submit">Registrati</button>
 </form>
+{% else %}
+<article class="wiki-content">
+    {% if site_emergency_level == 0 %}
+        <h2>Registrazione su richiesta</h2>
+        <p>Per richiedere un account sul wiki, contatta il <a href="https://forum.ubuntu-it.org/viewforum.php?f=46">Gruppo Documentazione sul forum di ubuntu-it</a>.</p>
+        {% if site_public_notice %}<p>{{ site_public_notice }}</p>{% endif %}
+    {% else %}
+        <h2>Registrazioni chiuse</h2>
+        <p>Al momento le nuove registrazioni sono sospese.</p>
+        <p>Per informazioni su come partecipare, contatta il <a href="https://forum.ubuntu-it.org/viewforum.php?f=46">Gruppo Documentazione sul forum di ubuntu-it</a>.</p>
+    {% endif %}
+    <p>Se hai già un account, puoi <a href="/~login">accedere al wiki</a>.</p>
+</article>
+{% endif %}
 {% endblock content %}

@@ -16,7 +16,7 @@ use crate::{
     render_cache::RENDER_VERSION,
 };
 use super::{
-    auth::{current_user, page_delete_form_token, page_delete_scope},
+    auth::{contribution_session, current_user, page_delete_form_token, page_delete_scope},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult, HOME_PAGE_PATH},
 };
 
@@ -118,7 +118,7 @@ pub async fn show(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
-    if !can_edit_protected(user.role) {
+    if !user.can_contribute || !can_edit_protected(user.role) {
         return Ok(problem(StatusCode::FORBIDDEN, "Solo staff e amministratori possono eliminare pagine."));
     }
     let path = path_or_error(&raw_path)?;
@@ -148,7 +148,7 @@ pub async fn show(
     context.insert("impacts", &plan.impacts);
     context.insert("aliases", &plan.aliases.iter().map(|(_, path)| path).collect::<Vec<_>>());
     context.insert("children", &plan.children);
-    Ok(no_store(render_template(&state.tera, "page_delete_confirm.html", context)?))
+    Ok(no_store(render_template(&state, "page_delete_confirm.html", context).await?))
 }
 
 #[derive(Deserialize)]
@@ -178,6 +178,9 @@ pub async fn apply(
     let path = path_or_error(&raw_path)?;
     let scope = page_delete_scope(&headers, form.page_id).ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !contribution_session(&mut tx, &headers, user.id).await? {
+        return Ok(problem(StatusCode::FORBIDDEN, "Permessi o sessione non validi."));
+    }
     if !attachment_trash::staff_allowed(&mut tx, user.id).await? {
         return Ok(problem(StatusCode::FORBIDDEN, "Permessi non validi."));
     }

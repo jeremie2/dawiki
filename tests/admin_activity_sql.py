@@ -17,13 +17,13 @@ def constant(name):
     return re.search(r'const ' + name + r': &str = "([^"]+)";', SOURCE).group(1)
 
 
-COLUMNS = ("nickname", "role", "created", "login", "activity", "count")
+COLUMNS = ("nickname", "role", "trust", "status", "created", "login", "activity", "count")
 COUNT = constant("COUNT_SQL")
 SELECT = constant("USERS_SQL")
 
 
-def directory(db, q="", role="", sort="nickname", direction="ASC", offset=0):
-    return db.execute(SELECT, (q, role, sort, direction.lower(), 50, offset)).fetchall()
+def directory(db, q="", role="", sort="nickname", direction="ASC", offset=0, trust="", status=""):
+    return db.execute(SELECT, (q, role, sort, direction.lower(), 50, offset, trust, status)).fetchall()
 
 
 def main():
@@ -54,12 +54,14 @@ def main():
         assert_integrity(db)
         print("PASS: additive migration preserves existing users, sessions, pages, revisions; unknown logins remain NULL")
 
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
+
         # Directory returns no credentials or email, includes all recorded kinds,
         # and handles inactive users and literal wildcard characters.
         rows = directory(db)
         assert [row[0] for row in rows] == ["a_b", "alpha", "Beta"]
-        assert rows[0][3:] == (None, 0, None, 3)
-        assert rows[2][4:] == (2, "2026-01-05 00:00:00", 1)
+        assert rows[0][3:7] == (None, 0, None, 3)
+        assert rows[2][4:7] == (2, "2026-01-05 00:00:00", 1)
         assert [row[0] for row in directory(db, "ALP")] == ["alpha"]
         assert [row[0] for row in directory(db, "_")] == ["a_b"]
         assert directory(db, "%") == []
@@ -68,6 +70,8 @@ def main():
         expected = {
             "nickname": (["a_b", "alpha", "Beta"], ["Beta", "alpha", "a_b"]),
             "role": (["Beta", "alpha", "a_b"], ["a_b", "alpha", "Beta"]),
+            "trust": (["a_b", "alpha", "Beta"], ["a_b", "alpha", "Beta"]),
+            "status": (["a_b", "alpha", "Beta"], ["a_b", "alpha", "Beta"]),
             "created": (["alpha", "Beta", "a_b"], ["a_b", "Beta", "alpha"]),
             "login": (["a_b", "alpha", "Beta"], ["a_b", "alpha", "Beta"]),
             "activity": (["Beta", "alpha", "a_b"], ["alpha", "Beta", "a_b"]),
@@ -89,13 +93,13 @@ def main():
         first, second = directory(db), directory(db, offset=50)
         assert len(first) == 50 and len(second) == 8
         assert len({r[0] for r in first + second}) == 58
-        count = db.execute(COUNT, ("fixture", "user")).fetchone()[0]
+        count = db.execute(COUNT, ("fixture", "user", "", "")).fetchone()[0]
         assert count == 55
         db.executemany("""INSERT INTO page_revisions(page_id,revision_number,title,markdown,author_id)
             VALUES(1,?,'Guide','text',2)""", [(n,) for n in range(5, 15)])
         assert [row[0] for row in directory(db, sort="count", direction="DESC")[:2]] == ["alpha", "Beta"]
         db.execute("DELETE FROM pages WHERE id=1")
-        assert directory(db, "Beta")[0][4:] == (0, None, 1)
+        assert directory(db, "Beta")[0][4:7] == (0, None, 1)
         db.commit()
         assert_integrity(db)
         print("PASS: stable pagination, filtered total, deleted-page revisions are no longer counted")
