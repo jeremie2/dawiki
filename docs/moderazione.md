@@ -266,10 +266,15 @@ La fiducia non permette di aggirare le ACL delle pagine.
   `BEGIN IMMEDIATE`, con INSERT condizionato dalla vista di policy.
   Non è stato aggiunto un meccanismo d'invito o provisioning; la
   pagina indica come contattare il Gruppo Documentazione sul forum.
-  L'ammissione su richiesta attende la scelta del provider.
+  L'ammissione su richiesta attende la scelta del provider. Nell'header
+  pubblico il collegamento è «Registrazioni chiuse» nei livelli 1–3,
+  «Registrazione su richiesta» quando il livello è 0 ma la preferenza
+  è chiusa, e «Registrati» quando il modulo pubblico è disponibile.
+  La pagina informativa rimanda direttamente alla sezione Gruppo
+  Documentazione del forum (viewforum.php?f=46).
 - Avviso pubblico facoltativo di massimo 500 unità UTF-16, testo
   semplice su una riga, con escaping Tera. Compare su tutte le pagine
-  HTML del layout in emergenza e nella schermata di registrazione
+  HTML del layout in emergenza, sotto il titolo «Modalità provvisoria», e nella schermata di registrazione
   chiusa in modalità ordinaria. La motivazione privata per il registro
   è distinta (max 250 unità UTF-16). Gli avvisi non sono in Markdown.
 - I menu e i moduli rispettano `can_contribute`: gli account esclusi

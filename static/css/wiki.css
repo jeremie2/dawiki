@@ -313,7 +313,7 @@ button {
 
 .area {
   --gap: 1.2rem;
-  --cols: 3;
+  --cols: 4;
   --min-col-width: 280px;
 
   display: grid;

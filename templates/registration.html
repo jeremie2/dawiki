@@ -15,10 +15,15 @@
 </form>
 {% else %}
 <article class="wiki-content">
-    <h2>Registrazioni chiuse</h2>
-    <p>Al momento non è possibile creare nuovi account con il modulo pubblico.</p>
-    {% if site_emergency_level == 0 and site_public_notice %}<p>{{ site_public_notice }}</p>{% endif %}
-    <p>Per informazioni su come partecipare, contatta il Gruppo Documentazione sul <a href="https://forum.ubuntu-it.org/">forum di ubuntu-it</a>.</p>
+    {% if site_emergency_level == 0 %}
+        <h2>Registrazione su richiesta</h2>
+        <p>Per richiedere un account sul wiki, contatta il <a href="https://forum.ubuntu-it.org/viewforum.php?f=46">Gruppo Documentazione sul forum di ubuntu-it</a>.</p>
+        {% if site_public_notice %}<p>{{ site_public_notice }}</p>{% endif %}
+    {% else %}
+        <h2>Registrazioni chiuse</h2>
+        <p>Al momento le nuove registrazioni sono sospese.</p>
+        <p>Per informazioni su come partecipare, contatta il <a href="https://forum.ubuntu-it.org/viewforum.php?f=46">Gruppo Documentazione sul forum di ubuntu-it</a>.</p>
+    {% endif %}
     <p>Se hai già un account, puoi <a href="/~login">accedere al wiki</a>.</p>
 </article>
 {% endif %}

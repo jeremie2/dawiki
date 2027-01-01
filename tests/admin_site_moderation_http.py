@@ -104,10 +104,15 @@ def case(db, storage):
     assert db.execute("SELECT user_id FROM page_edit_locks").fetchall() == [(2,)]
     change(first,409)
     banner = expect(request(PAGE,session=RAW_USER),200)
-    assert "Modalità di emergenza" in text(banner) and "sola lettura" in text(banner)
+    assert "Modalità provvisoria." in text(banner) and "sola lettura" in text(banner)
+    assert 'Contributi riservati agli utenti "fidati", allo staff e agli amministratori.' in text(banner)
+    assert "Le registrazioni pubbliche sono chiuse." in text(banner)
+    assert 'site-moderation-notice' in text(banner)
     assert first["public_notice"] in text(banner) and b"<b>test</b>" not in banner[2]
     assert 'href="/~nuova"' not in text(banner) and f'href="{EDIT}"' not in text(banner)
-    assert "Registrazioni chiuse" in text(expect(request(PAGE),200))
+    visitor = text(expect(request(PAGE),200))
+    assert '<a href="/~registrazione">Registrazioni chiuse</a>' in visitor
+    assert "Registrazione su richiesta" not in visitor
     assert "sola lettura" not in text(expect(request(PAGE,session=trusted),200))
     expect(request("/~profilo",session=RAW_USER),200)
     expect(request(EDIT,session=RAW_USER),403)
@@ -121,6 +126,8 @@ def case(db, storage):
     assert 'type="file"' not in text(expect(request(LIST,session=RAW_USER),200))
     closed = expect(request(REGISTRATION),403)
     assert 'name="password"' not in text(closed)
+    assert "<h2>Registrazioni chiuse</h2>" in text(closed)
+    assert "https://forum.ubuntu-it.org/viewforum.php?f=46" in text(closed)
     assert closed[1]["Cache-Control"] == "no-store"
     register("blockedregistration",403)
     assert db.execute("SELECT COUNT(*) FROM users WHERE nickname='blockedregistration'").fetchone() == (0,)
@@ -130,10 +137,12 @@ def case(db, storage):
     print("PASS: emergency 1, selective lease removal, stale form and upload denial, real registration gate, trusted not staff")
 
     apply(2,notice="Staff only")
+    assert "Contributi riservati allo staff e agli amministratori." in text(expect(request(PAGE),200))
     contribute("TrustedDenied",trusted,403)
     contribute("StaffAllowed",RAW_STAFF)
     expect(request("/~profilo",session=trusted),200)
     apply(3,notice="Admin only")
+    assert "Contributi riservati agli amministratori." in text(expect(request(PAGE),200))
     assert db.execute("SELECT COUNT(*) FROM page_edit_locks").fetchone() == (0,)
     expect(request("/~modifica/Protected",session=RAW_STAFF),403)
     expect(request("/~gestione-categorie",session=RAW_STAFF),403)
@@ -154,12 +163,20 @@ def case(db, storage):
     apply(3,0,"Chiedere sul forum")
     apply(0,0,"Chiedere sul forum")
     assert settings()[:2] == (0,0)
-    assert "Modalità di emergenza" not in text(expect(request(PAGE,session=RAW_USER),200))
-    assert "Chiedere sul forum" in text(expect(request(REGISTRATION),403))
+    assert "Modalità provvisoria" not in text(expect(request(PAGE,session=RAW_USER),200))
+    visitor = text(expect(request(PAGE),200))
+    assert '<a href="/~registrazione">Registrazione su richiesta</a>' in visitor
+    assert "Registrazioni chiuse" not in visitor
+    closed = text(expect(request(REGISTRATION),403))
+    assert "<h2>Registrazione su richiesta</h2>" in closed
+    assert "Chiedere sul forum" in closed
+    assert "https://forum.ubuntu-it.org/viewforum.php?f=46" in closed
+    assert 'name="password"' not in closed
     register("manualgate",403)
     contribute("OrdinaryAgain",RAW_USER)
     contribute("StaffAgain",RAW_STAFF)
     apply(0,1)
+    assert '<a href="/~registrazione">Registrati</a>' in text(expect(request(PAGE),200))
     register("reopened",201)
     assert settings() == (0,1,6,"")
     count = log_count()

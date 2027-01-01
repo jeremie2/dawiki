@@ -157,6 +157,11 @@
     overflow-wrap: anywhere;
 }
 
+/* Global moderation notice, separate from the page-specific metadata. */
+.site-moderation-notice {
+    margin-top: 12px;
+}
+
 .guide-metadata-versions,
 .guide-metadata-forum {
     min-width: 0;
