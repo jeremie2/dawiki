@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Manutenzione - DaWiki</title>
+    <style>
+        /* Self-contained: public requests to /static are also gated. */
+        :root {
+            color-scheme: light dark;
+            --page: #f5f3f1;
+            --panel: #fff;
+            --text: #292524;
+            --accent: #ad4a20;
+            --border: #c9c1bc;
+            --input: #fff;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --page: #151515;
+                --panel: #212126;
+                --text: #e1e1e1;
+                --accent: #ff9c61;
+                --border: #58545a;
+                --input: #151515;
+            }
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+            font: 16px/1.6 sans-serif;
+            background: var(--page);
+            color: var(--text);
+        }
+        main {
+            width: min(100%, 42rem);
+            padding: clamp(24px, 5vw, 48px);
+            border: 1px solid var(--border);
+            border-top: 5px solid var(--accent);
+            border-radius: 12px;
+            background: var(--panel);
+            overflow-wrap: anywhere;
+        }
+        .brand { margin: 0 0 16px; color: var(--accent); font-weight: bold; }
+        h1 { margin: 0 0 16px; font-size: clamp(1.75rem, 5vw, 2.4rem); line-height: 1.2; }
+        h2 { margin: 24px 0 8px; font-size: 1.25rem; }
+        .message { margin: 0; white-space: pre-wrap; }
+        .access { margin: 28px 0 0; padding-top: 20px; border-top: 1px solid var(--border); }
+        a { color: var(--accent); }
+        .access a { font-size: 0.95rem; }
+        form { display: grid; gap: 12px; }
+        form p { margin: 0; }
+        input {
+            display: block;
+            width: 100%;
+            font: inherit;
+            color: var(--text);
+            background: var(--input);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 10px 12px;
+        }
+        button {
+            justify-self: start;
+            font: inherit;
+            font-weight: bold;
+            color: var(--text);
+            background: var(--panel);
+            border: 2px solid var(--accent);
+            border-radius: 6px;
+            padding: 8px 18px;
+            cursor: pointer;
+        }
+        [role="alert"] { color: var(--accent); font-weight: bold; }
+        :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    </style>
+</head>
+<body>
+    <main>
+        <p class="brand">Wiki ubuntu-it</p>
+        <h1>Wiki in manutenzione</h1>
+        <p class="message">{{ message }}</p>
+        {% if show_login %}
+        <section class="access">
+            <h2>Accesso amministratori</h2>
+            {% if login_error %}
+            <p role="alert">Accesso non riuscito. Verifica le credenziali e i permessi.</p>
+            {% endif %}
+            <form method="post" action="/~login">
+                <p><label for="email">Email</label>
+                <input id="email" name="email" type="email" autocomplete="username" required></p>
+                <p><label for="password">Password</label>
+                <input id="password" name="password" type="password" autocomplete="current-password" required></p>
+                <button type="submit">Entra</button>
+            </form>
+        </section>
+        {% else %}
+        <p class="access"><a href="/~login">Accesso amministratori</a></p>
+        {% endif %}
+    </main>
+</body>
+</html>

@@ -15,7 +15,10 @@
 </form>
 {% else %}
 <article class="wiki-content">
-    {% if site_emergency_level == 0 %}
+    {% if site_maintenance_enabled %}
+        <h2>Registrazioni chiuse</h2>
+        <p>Le registrazioni sono sospese durante la manutenzione del wiki.</p>
+    {% elif site_emergency_level == 0 %}
         <h2>Registrazione su richiesta</h2>
         <p>Per richiedere un account sul wiki, contatta il <a href="https://forum.ubuntu-it.org/viewforum.php?f=46">Gruppo Documentazione sul forum di ubuntu-it</a>.</p>
         {% if site_public_notice %}<p>{{ site_public_notice }}</p>{% endif %}

@@ -5,8 +5,12 @@
 {% block content %}
 <article class="wiki-content">
     <section class="revision-notice restore-panel">
+        <h2><a href="/~admin/manutenzione">Modalità manutenzione</a></h2>
+        <p>Stato: {% if site_maintenance_enabled %}Manutenzione attiva — accesso riservato agli amministratori{% else %}Sito operativo{% endif %}.</p>
+    </section>
+    <section class="revision-notice restore-panel">
         <h2><a href="/~admin/moderazione">Moderazione del wiki</a></h2>
-        <p>Modalità: {% if site_emergency_level == 0 %}Ordinaria{% else %}Emergenza {{ site_emergency_level }}{% endif %} · Registrazioni pubbliche: {% if site_registration_allowed %}aperte{% else %}chiuse{% endif %}.</p>
+        <p>Modalità antispam: {% if site_emergency_level == 0 %}Ordinaria{% else %}Emergenza {{ site_emergency_level }}{% endif %} · Registrazioni pubbliche: {% if site_registration_allowed %}aperte{% else %}chiuse{% endif %}.</p>
     </section>
     <section class="revision-notice restore-panel">
         <h2><a href="/~admin/utenti">Gestione utenti</a></h2>
@@ -14,7 +18,7 @@
     </section>
     <section class="revision-notice restore-panel">
         <h2><a href="/~admin/registro">Registro amministrativo</a></h2>
-        <p>Cronologia dei cambi di ruolo, della fiducia, dei provvedimenti e delle impostazioni di moderazione.</p>
+        <p>Cronologia dei cambi di ruolo, della fiducia, dei provvedimenti, della moderazione, della manutenzione e della protezione delle pagine.</p>
     </section>
 </article>
 {% endblock content %}

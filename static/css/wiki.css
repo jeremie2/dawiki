@@ -505,11 +505,14 @@ button {
 
 /* Restore confirmation. */
 .restore-panel form { display: grid; gap: 10px; }
-.restore-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
+.restore-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+.maintenance-panel textarea {
     width: 100%; padding: 10px; border: 1px solid #777;
     border-radius: 6px; background: #151515; color: #e1e1e1; font: inherit;
 }
 .restore-panel input::placeholder { color: #aaa; }
+.maintenance-panel textarea { resize: vertical; min-height: 8em; }
+.maintenance-log-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; }
 
 #admin-trust-form .restore-actions {
@@ -541,7 +544,8 @@ button {
         --panel-accent: #cc5826;
         color-scheme: light;
     }
-    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
+    .page-management-panel input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+    .maintenance-panel textarea {
         background: #fcfcfc;
         color: #333;
         border-color: #888;

@@ -791,6 +791,7 @@ pub(super) fn page_view_context(
     context.insert("page_url", &format!("/{path}"));
     context.insert("edit_url", &format!("/~modifica/{path}"));
     context.insert("lifecycle_url", &format!("/~stato-pagina/{path}"));
+    context.insert("protection_url", &format!("/~protezione/{path}"));
     if path != HOME_PAGE_PATH {
         context.insert("rename_url", &format!("/~rinomina/{path}"));
         context.insert("delete_url", &format!("/~elimina/{path}"));
