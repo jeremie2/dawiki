@@ -6,7 +6,7 @@
     <link rel="icon" type="image/png" sizes="155x155" href="/static/favicon.png">
     <title>{% block title %}DaWiki{% endblock title %}</title>
 
-    <link rel="stylesheet" href="/static/css/wiki.css?v=11">
+    <link rel="stylesheet" href="/static/css/wiki.css?v=12">
     <link rel="stylesheet" href="/static/css/site-header.css?v=4">
     <link rel="stylesheet" href="/static/css/custom-tags.css">
     <link rel="stylesheet" href="/static/css/prism.css">
@@ -43,7 +43,14 @@
 
 </header>
 
-{% if site_emergency_level is defined and site_emergency_level > 0 %}
+{% if site_maintenance_enabled is defined and site_maintenance_enabled %}
+    <section class="guide-metadata-bar guide-metadata-obsolete site-moderation-notice" aria-label="Manutenzione">
+        <div class="guide-metadata-versions">
+            <strong>Manutenzione attiva.</strong> Accesso riservato agli amministratori.
+            {% if can_manage_users %}<a href="/~admin/manutenzione">Gestisci manutenzione</a>{% endif %}
+        </div>
+    </section>
+{% elif site_emergency_level is defined and site_emergency_level > 0 %}
     <section class="guide-metadata-bar guide-metadata-obsolete site-moderation-notice" aria-label="Modalità provvisoria">
         <div class="guide-metadata-versions">
             <strong>Modalità provvisoria.</strong>
@@ -134,6 +141,7 @@
                             <summary>Altre azioni</summary>
                             <div class="page-actions-extra-links">
                                 {% if can_manage_lifecycle %}
+                                    {% if protection_url %}<a href="{{ protection_url }}">{% if is_protected %}Sblocca pagina{% else %}Proteggi pagina{% endif %}</a>{% endif %}
                                     {% if rename_url %}<a href="{{ rename_url }}">Rinomina pagina</a>{% endif %}
                                     <a href="{{ lifecycle_url }}">{% if page_trashed_at %}Ripristina pagina dal cestino{% else %}Cestina pagina{% endif %}</a>
                                     {% if delete_url %}<a href="{{ delete_url }}">Elimina definitivamente pagina</a>{% endif %}

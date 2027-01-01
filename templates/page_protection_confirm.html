@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{% if is_protected %}Sblocco pagina{% else %}Protezione pagina{% endif %} - DaWiki{% endblock title %}
+{% block page_title %}{% if is_protected %}Sblocco{% else %}Protezione{% endif %}: {{ title }}{% endblock page_title %}
+{% block breadcrumb %}
+    {% for item in breadcrumb %}<a href="{{ item.href }}">{{ item.label }}</a>{% if not loop.last %}/{% endif %}{% endfor %}
+{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel">
+    {% if is_protected %}
+        <p>La protezione verrà rimossa. La pagina e i suoi allegati saranno modificabili dagli utenti secondo i permessi vigenti.</p>
+    {% else %}
+        <p>La pagina rimarrà consultabile da tutti. Solo staff e amministratori autorizzati potranno modificare la pagina o gestirne gli allegati. Eventuali blocchi di modifica degli utenti non più autorizzati verranno liberati.</p>
+    {% endif %}
+    {% if page_trashed_at %}
+        <p>La pagina si trova nel cestino: i relativi permessi rimarranno in vigore fino al ripristino.</p>
+    {% endif %}
+    <form method="post" action="{{ protection_url }}">
+        <input type="hidden" name="page_id" value="{{ page_id }}">
+        <input type="hidden" name="expected_version" value="{{ expected_version }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="protected" value="{% if is_protected %}0{% else %}1{% endif %}">
+        <label for="protection-reason">Motivazione per il registro (facoltativa)</label>
+        <input id="protection-reason" name="reason" maxlength="250">
+        <div class="restore-actions">
+            <a href="{{ page_url }}">Annulla</a>
+            <button type="submit" class="diff-submit">{% if is_protected %}Conferma sblocco{% else %}Conferma protezione{% endif %}</button>
+        </div>
+    </form>
+</section>
+{% endblock content %}

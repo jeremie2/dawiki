@@ -11,13 +11,14 @@ use tera::Context;
 
 use crate::{app_state::AppState, error::AppError, moderation, page_path::encoded_page_url};
 use super::{
-    auth::{admin_live_session, admin_role_form_token, current_user, moderation_form_token, site_moderation_form_token, trust_form_token, CurrentUser, UserRole},
+    auth::{admin_live_session, admin_role_form_token, current_user, maintenance_form_token, moderation_form_token, site_moderation_form_token, trust_form_token, CurrentUser, UserRole},
     pages::{insert_navigation_context, render_template, render_with_site, AppResult},
     redirects::no_store,
 };
 
 const USERS_PATH: &str = "/~admin/utenti";
 const SITE_PATH: &str = "/~admin/moderazione";
+const MAINTENANCE_PATH: &str = "/~admin/manutenzione";
 const TRUST_PATH: &str = "/~admin/utenti/fiducia";
 const LOG_PATH: &str = "/~admin/registro";
 const PAGE_SIZE: i64 = 50;
@@ -417,7 +418,7 @@ fn allowed_transition(old: &str, new: &str) -> bool {
     matches!((old, new), ("user", "staff") | ("staff", "user"))
 }
 
-fn normalize_reason(reason: &str) -> Result<Option<&str>, AppError> {
+pub(super) fn normalize_reason(reason: &str) -> Result<Option<&str>, AppError> {
     let reason = reason.trim();
     if reason.encode_utf16().count() > 250
         || reason.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
@@ -847,35 +848,175 @@ async fn change_site_moderation_inner(
     Ok(Redirect::to(SITE_PATH).into_response())
 }
 
+#[derive(sqlx::FromRow, Serialize)]
+struct MaintenanceSettings {
+    enabled: bool,
+    message: String,
+    version: i64,
+}
+
+const MAINTENANCE_SETTINGS_SQL: &str = "
+    SELECT maintenance_enabled AS enabled,maintenance_message AS message,maintenance_version AS version
+    FROM wiki_moderation_settings WHERE id=1";
+const UPDATE_MAINTENANCE_SQL: &str = "
+    UPDATE wiki_moderation_settings
+    SET maintenance_enabled=?1,maintenance_message=?2,maintenance_version=maintenance_version+1
+    WHERE id=1 AND maintenance_version=?3
+          AND (?1<>maintenance_enabled OR ?2<>maintenance_message)";
+const INSERT_MAINTENANCE_LOG_SQL: &str = "
+    INSERT INTO admin_maintenance_changes(actor_id,old_enabled,new_enabled,old_message,new_message,reason)
+    VALUES(?,?,?,?,?,?)";
+
+async fn maintenance_settings(connection: &mut sqlx::SqliteConnection) -> Result<MaintenanceSettings, sqlx::Error> {
+    sqlx::query_as::<_, MaintenanceSettings>(MAINTENANCE_SETTINGS_SQL).fetch_one(connection).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceForm {
+    expected_version: i64,
+    enabled: i64,
+    message: String,
+    #[serde(default)]
+    reason: String,
+    csrf: String,
+}
+
+fn normalize_maintenance_message(message: &str) -> Result<String, AppError> {
+    // HTML textarea submissions use CRLF; store one canonical newline.
+    let normalized = message.replace("\r\n", "\n").replace('\r', "\n");
+    let message = normalized.trim();
+    if message.is_empty() || message.encode_utf16().count() > 2000
+        || message.chars().any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(AppError::BadRequest("Il messaggio di manutenzione deve contenere da 1 a 2000 caratteri di testo semplice.".into()));
+    }
+    Ok(message.to_owned())
+}
+
+pub async fn maintenance(
+    State(state): State<Arc<AppState>>, headers: HeaderMap,
+) -> Response {
+    private_response(maintenance_inner(&state, &headers).await)
+}
+
+async fn maintenance_inner(state: &AppState, headers: &HeaderMap) -> AppResult {
+    let user = match require_admin(state, headers).await? {
+        AdminAccess::Allowed(user) => user,
+        AdminAccess::Denied(response) => return Ok(response),
+    };
+    let mut tx = state.database.begin().await?;
+    let settings = maintenance_settings(&mut tx).await?;
+    let site = moderation::site_settings(&mut tx).await?;
+    tx.commit().await?;
+    let csrf = maintenance_form_token(headers, settings.version)
+        .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
+    let mut context = context(&user);
+    context.insert("settings", &settings);
+    context.insert("csrf", &csrf);
+    render_with_site(state, "admin_maintenance.html", context, &site)
+}
+
+fn forbidden_maintenance() -> Response {
+    (StatusCode::FORBIDDEN, "Modifica delle impostazioni di manutenzione non consentita.").into_response()
+}
+
+pub async fn change_maintenance(
+    State(state): State<Arc<AppState>>, headers: HeaderMap,
+    form: Result<Form<MaintenanceForm>, FormRejection>,
+) -> Response {
+    private_response(change_maintenance_inner(&state, &headers, form).await)
+}
+
+async fn change_maintenance_inner(
+    state: &AppState, headers: &HeaderMap, form: Result<Form<MaintenanceForm>, FormRejection>,
+) -> AppResult {
+    let Some(actor) = current_user(state, headers).await? else {
+        return Ok((StatusCode::UNAUTHORIZED, "Devi effettuare il login.").into_response());
+    };
+    if actor.role != UserRole::Admin { return Ok(forbidden_maintenance()); }
+    let Form(form) = form.map_err(|_| AppError::BadRequest("Modulo di manutenzione non valido.".into()))?;
+    if form.expected_version < 0 ||
+        maintenance_form_token(headers, form.expected_version).as_deref() != Some(form.csrf.as_str())
+    {
+        return Ok(forbidden_maintenance());
+    }
+    if !matches!(form.enabled, 0 | 1) {
+        return Err(AppError::BadRequest("Stato di manutenzione non valido.".into()));
+    }
+    let enabled = form.enabled == 1;
+    let message = normalize_maintenance_message(&form.message)?;
+    let reason = normalize_reason(&form.reason)?;
+    let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+    if !admin_live_session(&mut tx, headers, actor.id).await? {
+        return Ok(forbidden_maintenance());
+    }
+    let current = maintenance_settings(&mut tx).await?;
+    if current.version != form.expected_version {
+        return Ok((StatusCode::CONFLICT, "Le impostazioni sono cambiate nel frattempo. Riapri la pagina.").into_response());
+    }
+    if current.enabled == enabled && current.message == message {
+        tx.rollback().await?;
+        return Ok(Redirect::to(MAINTENANCE_PATH).into_response());
+    }
+    let updated = sqlx::query(UPDATE_MAINTENANCE_SQL)
+        .bind(enabled).bind(&message).bind(form.expected_version)
+        .execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Ok((StatusCode::CONFLICT, "Le impostazioni non sono state modificate. Riapri la pagina.").into_response());
+    }
+    // The trigger from Step 1 already freed the excluded edit locks after
+    // activation. The setting, lock release and audit must commit together.
+    sqlx::query(INSERT_MAINTENANCE_LOG_SQL)
+        .bind(actor.id).bind(current.enabled).bind(enabled)
+        .bind(&current.message).bind(&message).bind(reason).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Redirect::to(MAINTENANCE_PATH).into_response())
+}
+
 const LOG_COUNT_SQL: &str = "
     SELECT (SELECT COUNT(*) FROM admin_role_changes) + (SELECT COUNT(*) FROM admin_moderation_changes)
          + (SELECT COUNT(*) FROM admin_trust_changes)
-         + (SELECT COUNT(*) FROM admin_site_moderation_changes)";
+         + (SELECT COUNT(*) FROM admin_site_moderation_changes)
+         + (SELECT COUNT(*) FROM admin_maintenance_changes)
+         + (SELECT COUNT(*) FROM page_protection_changes)";
 const LOG_SQL: &str = "
     WITH events AS (
         SELECT id,actor_id,target_id,old_role,new_role,reason,created_at,
                'role' AS kind,NULL AS old_state,NULL AS old_suspended_until,NULL AS new_state,
                NULL AS new_suspended_until,NULL AS old_trusted,NULL AS new_trusted,
                NULL AS old_level,NULL AS new_level,NULL AS old_registration,NULL AS new_registration,
-               NULL AS old_notice,NULL AS new_notice
+               NULL AS old_notice,NULL AS new_notice,
+               NULL AS old_enabled,NULL AS new_enabled,NULL AS old_message,NULL AS new_message,
+               NULL AS protection_page_id,NULL AS protection_path,NULL AS old_protected,NULL AS new_protected
         FROM admin_role_changes
         UNION ALL
         SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
-               'moderation',old_state,old_suspended_until,new_state,new_suspended_until,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+               'moderation',old_state,old_suspended_until,new_state,new_suspended_until,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
         FROM admin_moderation_changes
         UNION ALL
         SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
-               'trust',NULL,NULL,NULL,NULL,old_trusted,new_trusted,NULL,NULL,NULL,NULL,NULL,NULL
+               'trust',NULL,NULL,NULL,NULL,old_trusted,new_trusted,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
         FROM admin_trust_changes
         UNION ALL
         SELECT id,actor_id,NULL,NULL,NULL,reason,created_at,
-               'site',NULL,NULL,NULL,NULL,NULL,NULL,old_level,new_level,old_registration,new_registration,old_notice,new_notice
+               'site',NULL,NULL,NULL,NULL,NULL,NULL,old_level,new_level,old_registration,new_registration,old_notice,new_notice,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
         FROM admin_site_moderation_changes
+        UNION ALL
+        SELECT id,actor_id,NULL,NULL,NULL,reason,created_at,
+               'maintenance',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,old_enabled,new_enabled,old_message,new_message,NULL,NULL,NULL,NULL
+        FROM admin_maintenance_changes
+        UNION ALL
+        SELECT id,actor_id,NULL,NULL,NULL,reason,created_at,
+               'protection',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,page_id,page_path,old_protected,new_protected
+        FROM page_protection_changes
     )
     SELECT l.actor_id, a.nickname AS actor, l.target_id, t.nickname AS target,
            l.old_role, l.new_role, l.reason, l.created_at, l.kind,
            l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until,l.old_trusted,l.new_trusted,
-           l.old_level,l.new_level,l.old_registration,l.new_registration,l.old_notice,l.new_notice
+           l.old_level,l.new_level,l.old_registration,l.new_registration,l.old_notice,l.new_notice,
+           l.old_enabled,l.new_enabled,l.old_message,l.new_message,
+           l.protection_page_id,l.protection_path,l.old_protected,l.new_protected
     FROM events l
     JOIN users a ON a.id=l.actor_id LEFT JOIN users t ON t.id=l.target_id
     ORDER BY l.created_at DESC, l.kind, l.id DESC
@@ -904,6 +1045,14 @@ struct RoleLogEntry {
     new_registration: Option<bool>,
     old_notice: Option<String>,
     new_notice: Option<String>,
+    old_enabled: Option<bool>,
+    new_enabled: Option<bool>,
+    old_message: Option<String>,
+    new_message: Option<String>,
+    protection_page_id: Option<i64>,
+    protection_path: Option<String>,
+    old_protected: Option<bool>,
+    new_protected: Option<bool>,
 }
 
 pub async fn role_log(
@@ -976,6 +1125,16 @@ mod tests {
         assert!(normalize_public_notice(&"a".repeat(501)).is_err());
         assert!(normalize_public_notice("prima\ndopo").is_err());
         assert!(normalize_public_notice("prima\u{2028}dopo").is_err());
+    }
+
+    #[test]
+    fn maintenance_message_is_multiline_bounded_and_canonical() {
+        assert_eq!(normalize_maintenance_message("  prima\r\nseconda\rterza  ").unwrap(), "prima\nseconda\nterza");
+        assert!(normalize_maintenance_message("  \n ").is_err());
+        assert!(normalize_maintenance_message("bad\0text").is_err());
+        assert!(normalize_maintenance_message("bad\u{2028}text").is_err());
+        assert!(normalize_maintenance_message(&"🦀".repeat(1000)).is_ok());
+        assert!(normalize_maintenance_message(&"🦀".repeat(1001)).is_err());
     }
 
     #[test]

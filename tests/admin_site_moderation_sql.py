@@ -49,9 +49,11 @@ def main():
         before = {t: db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
         apply(db, [p for p in MIGRATIONS if p.name == NAME])
         assert before == {t: db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
+        # The current application queries include maintenance settings and the combined log.
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
 
         def settings():
-            return db.execute(SETTINGS).fetchone()
+            return db.execute(SETTINGS).fetchone()[:5]
 
         def locks():
             return [r[0] for r in db.execute("SELECT user_id FROM page_edit_locks ORDER BY user_id")]
@@ -120,7 +122,7 @@ def main():
         entries = db.execute(LOG,(50,0)).fetchall()
         assert len(entries) == 7 and len([e for e in entries if e[8]=="site"]) == 6
         site = next(e for e in entries if e[8]=="site" and e[15:17]==(0,1))
-        assert site[2:4] == (None,None) and site[15:] == (0,1,1,1,"","Contact the forum")
+        assert site[2:4] == (None,None) and site[15:21] == (0,1,1,1,"","Contact the forum") and site[21:] == (None,)*8
         assert_integrity(db)
         print("PASS: atomic global changes, rollback, selective lease removal, sessions and roles preserved, preference restoration and combined audit")
 

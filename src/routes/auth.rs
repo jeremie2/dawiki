@@ -22,6 +22,13 @@ pub struct RegistrationForm {
 async fn registration_response(
     state: &AppState, headers: &HeaderMap, settings: &moderation::SiteSettings,
 ) -> Result<Response, AppError> {
+    if !settings.registration_allowed {
+        let mut connection = state.database.acquire().await?;
+        let access = super::maintenance::access(&mut connection, headers).await?;
+        if access.enabled && !access.admin_session {
+            return Ok(super::maintenance::unavailable(state, &access, false, false));
+        }
+    }
     let mut context = Context::new();
     let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
@@ -167,12 +174,12 @@ pub struct CurrentUser {
 }
 
 /// Hashes a random session token so the database never stores its raw value.
-fn token_hash(token: &str) -> String {
+pub(super) fn token_hash(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
 /// Extracts a well-formed cookie token without validating the session.
-fn session_token(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn session_token(headers: &HeaderMap) -> Option<&str> {
     let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
     cookies.split(';').find_map(|part| {
         let (name, value) = part.trim().split_once('=')?;
@@ -214,6 +221,11 @@ pub(super) fn site_moderation_form_token(headers: &HeaderMap, version: i64) -> O
     session_token(headers).map(|token| token_hash(&format!("admin-site-moderation:{version}:{token}")))
 }
 
+/// Session- and version-scoped token for maintenance settings.
+pub(super) fn maintenance_form_token(headers: &HeaderMap, version: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("admin-maintenance:{version}:{token}")))
+}
+
 /// Derives a form token distinct from the stored session hash.
 pub fn restore_form_token(headers: &HeaderMap) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("restore:{token}")))
@@ -227,6 +239,11 @@ pub fn edit_form_token(headers: &HeaderMap) -> Option<String> {
 /// Lifecycle form token scoped to the session and stable page identity.
 pub fn lifecycle_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("page-lifecycle:{page_id}:{token}")))
+}
+
+/// Protection confirmation is bound to the exact session, page and version.
+pub(super) fn protection_form_token(headers: &HeaderMap, page_id: i64, version: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-protection:{page_id}:{version}:{token}")))
 }
 
 /// Separate public CSRF tokens and private snapshot scope for destructive forms.
@@ -368,6 +385,13 @@ pub async fn login(
         return Err(AppError::BadRequest("Email o password non corretti.".into()));
     };
     if !policy.can_login {
+        // A login admitted just before activation must not create even a
+        // non-admin session with valid credentials.
+        let access = super::maintenance::access(&mut tx, &HeaderMap::new()).await?;
+        if access.enabled {
+            tx.rollback().await?;
+            return Ok(super::maintenance::unavailable(&state, &access, true, true));
+        }
         let message = if policy.effective_state == "suspended" {
             format!("Account sospeso fino al {} (UTC).", policy.suspended_until.as_deref().unwrap_or("—"))
         } else {
@@ -427,10 +451,17 @@ pub async fn logout(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     if let Some(token) = session_token(&headers) {
+        let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;
+        let access = super::maintenance::access(&mut tx, &headers).await?;
+        if access.enabled && !access.admin_session {
+            tx.rollback().await?;
+            return Ok(super::maintenance::unavailable(&state, &access, false, false));
+        }
         sqlx::query("DELETE FROM user_sessions WHERE token_hash = ?")
             .bind(token_hash(token))
-            .execute(&state.database)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
     }
     let mut response = Redirect::to("/~login").into_response();
     response.headers_mut().insert(

@@ -106,6 +106,9 @@ async fn main() {
         .route("/~admin/moderazione", get(routes::admin::site_moderation)
             .post(routes::admin::change_site_moderation)
             .route_layer(axum::extract::DefaultBodyLimit::max(8192)))
+        .route("/~admin/manutenzione", get(routes::admin::maintenance)
+            .post(routes::admin::change_maintenance)
+            .route_layer(axum::extract::DefaultBodyLimit::max(32 * 1024)))
         .route("/~admin/utenti", get(routes::admin::users))
         .route("/~admin/utenti/fiducia", post(routes::admin::change_trust)
             .route_layer(axum::extract::DefaultBodyLimit::max(8192)))
@@ -145,6 +148,8 @@ async fn main() {
         .route("/~elimina/{*path}", get(routes::page_delete::show).post(routes::page_delete::apply)
             .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~stato-pagina/{*path}", get(routes::page_lifecycle::show).post(routes::page_lifecycle::apply))
+        .route("/~protezione/{*path}", get(routes::page_protection::show).post(routes::page_protection::apply)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
         .route("/~archivio-allegati", get(routes::page_attachments::archive))
@@ -174,6 +179,7 @@ async fn main() {
             get(routes::media::serve).layer(axum::Extension(media_storage)))
         .route("/{*path}", get(routes::pages::view_page))
         .nest_service("/static", static_files)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), routes::maintenance::gate))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")

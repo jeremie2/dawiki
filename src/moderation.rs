@@ -19,10 +19,11 @@ pub struct SiteSettings {
     pub registration_allowed: bool,
     pub version: i64,
     pub public_notice: String,
+    pub maintenance_enabled: bool,
 }
 
 const SITE_SETTINGS_SQL: &str = "
-    SELECT p.emergency_level,p.public_registration_enabled,p.registration_allowed,s.version,s.public_notice
+    SELECT p.emergency_level,p.public_registration_enabled,p.registration_allowed,s.version,s.public_notice,p.maintenance_enabled
     FROM site_moderation_policy p CROSS JOIN wiki_moderation_settings s WHERE s.id=1";
 
 pub async fn site_settings(connection: &mut SqliteConnection) -> Result<SiteSettings, sqlx::Error> {
@@ -34,6 +35,7 @@ impl SiteSettings {
         context.insert("site_emergency_level", &self.emergency_level);
         context.insert("site_registration_allowed", &self.registration_allowed);
         context.insert("site_public_notice", &self.public_notice);
+        context.insert("site_maintenance_enabled", &self.maintenance_enabled);
     }
 }
 

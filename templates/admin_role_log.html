@@ -9,18 +9,31 @@
     <div class="recent-changes-table">
         <table>
             <thead>
-                <tr><th>Data</th><th>Amministratore</th><th>Destinatario</th><th>Azione</th><th>Motivazione</th></tr>
+                <tr><th>Data</th><th>Operatore</th><th>Destinatario</th><th>Azione</th><th>Motivazione</th></tr>
             </thead>
             <tbody>
                 {% for entry in entries %}
                 <tr>
                     <td><time data-relative-date datetime="{{ entry.created_at | replace(from=" ", to="T") }}Z" title="{{ entry.created_at }} (UTC)">{{ entry.created_at }} (UTC)</time></td>
                     <td><a href="/~admin/utenti/{{ entry.actor_id }}">{{ entry.actor }}</a></td>
-                    <td>{% if entry.kind == "site" %}Wiki{% else %}<a href="/~admin/utenti/{{ entry.target_id }}">{{ entry.target }}</a>{% endif %}</td>
+                    <td>{% if entry.kind == "site" or entry.kind == "maintenance" %}Wiki{% elif entry.kind == "protection" %}{{ entry.protection_path }}{% if not entry.protection_page_id %} (pagina eliminata){% endif %}{% else %}<a href="/~admin/utenti/{{ entry.target_id }}">{{ entry.target }}</a>{% endif %}</td>
                     <td>{% if entry.kind == "role" %}{% if entry.new_role == "staff" %}Promozione: Utente → Staff{% else %}Retrocessione: Staff → Utente{% endif %}{% elif entry.kind == "site" %}
                         {% if entry.old_level != entry.new_level %}<div>Livello: {{ entry.old_level }} → {{ entry.new_level }}</div>{% endif %}
                         {% if entry.old_registration != entry.new_registration %}<div>Registrazioni in modalità ordinaria: {% if entry.old_registration %}aperte{% else %}chiuse{% endif %} → {% if entry.new_registration %}aperte{% else %}chiuse{% endif %}</div>{% endif %}
                         {% if entry.old_notice != entry.new_notice %}<div>Avviso pubblico: {{ entry.old_notice | default(value="—") }} → {{ entry.new_notice | default(value="—") }}</div>{% endif %}
+                    {% elif entry.kind == "maintenance" %}
+                        {% if entry.old_enabled != entry.new_enabled %}
+                            <div>{% if entry.new_enabled %}Manutenzione attivata{% else %}Manutenzione disattivata{% endif %}</div>
+                        {% endif %}
+                        {% if entry.old_message != entry.new_message %}
+                            <details>
+                                <summary>Messaggio di manutenzione modificato</summary>
+                                <p><strong>Precedente:</strong></p><p class="maintenance-log-message">{{ entry.old_message }}</p>
+                                <p><strong>Nuovo:</strong></p><p class="maintenance-log-message">{{ entry.new_message }}</p>
+                            </details>
+                        {% endif %}
+                    {% elif entry.kind == "protection" %}
+                        {% if entry.new_protected %}Pagina protetta{% else %}Pagina sbloccata{% endif %}
                     {% elif entry.kind == "trust" %}{% if entry.new_trusted %}Fiducia assegnata{% else %}Fiducia revocata{% endif %}{% elif entry.new_state == "suspended" %}Sospensione fino al {{ entry.new_suspended_until }} (UTC){% elif entry.new_state == "blocked" %}Blocco a tempo indeterminato{% else %}Revoca del provvedimento{% endif %}</td>
                     <td>{{ entry.reason | default(value="—") }}</td>
                 </tr>
