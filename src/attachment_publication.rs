@@ -233,7 +233,7 @@ pub(crate) async fn check_permission(
     actor_id: i64,
 ) -> Result<(), PublishError> {
     let page = sqlx::query_as::<_, (i64, Option<String>)>(
-        "SELECT p.write_restricted, (SELECT role FROM users WHERE id = ?)
+        "SELECT p.effective_write_restricted, (SELECT role FROM users WHERE id = ?)
          FROM pages p WHERE p.id = ?",
     ).bind(actor_id).bind(page_id).fetch_optional(connection).await?;
     let Some((restricted, role)) = page else { return Err(PublishError::PageNotFound); };

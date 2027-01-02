@@ -48,7 +48,13 @@ def case(db, _storage):
     assert ordinary[5:] == ["/~categorie", "/ModificheRecenti", "/~cestino", "/~nuova"], ordinary
 
     global_actions = ["/~gestione-categorie", "/~redirect", "/~archivio-allegati"]
-    page_actions = ["/~protezione" + PAGE, "/~rinomina" + PAGE, "/~stato-pagina" + PAGE, "/~elimina" + PAGE]
+    page_actions = [
+        "/~visibilita" + PAGE,
+        "/~protezione" + PAGE,
+        "/~rinomina" + PAGE,
+        "/~stato-pagina" + PAGE,
+        "/~elimina" + PAGE,
+    ]
     for session in (RAW_STAFF, RAW_ADMIN):
         privileged_common, privileged = menu(PAGE, session)
         assert ordinary == privileged_common

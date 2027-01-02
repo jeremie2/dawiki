@@ -12,8 +12,8 @@ use crate::{
     page_path::{encoded_page_url, normalize_page_path, page_title_from_path},
 };
 use super::{
-    auth::current_user,
-    pages::{insert_navigation_context, render_template, AppResult},
+    auth::current_user_on,
+    pages::{can_read_hidden, insert_navigation_context, render_template, AppResult},
 };
 
 const SEARCH_PATH: &str = "/~ricerca";
@@ -27,7 +27,8 @@ const SEARCH_SQL: &str = "
     WHERE p.trashed_at IS NULL
       AND ((?2 = '' AND ?1 <> 'subpages') OR CASE ?1
           WHEN 'subpages' THEN instr(p.path, ?2 || '/') = 1
-          WHEN 'text' THEN instr(lower(p.markdown), lower(?2)) > 0
+          WHEN 'text' THEN CASE WHEN p.is_hidden=0 OR ?7
+                               THEN instr(lower(p.markdown), lower(?2)) > 0 ELSE 0 END
           ELSE (instr(lower(p.title), lower(?2)) > 0
                 OR instr(lower(p.path), lower(?2)) > 0)
           END)
@@ -128,8 +129,8 @@ pub async fn view(
     headers: HeaderMap,
 ) -> AppResult {
     let category_id = form.validate()?;
-    let user = current_user(&state, &headers).await?;
     let mut tx = state.database.begin().await?;
+    let user = current_user_on(&mut tx, &headers).await?;
 
     let catalog = page_metadata::load_catalog(&mut tx).await?;
     if !form.version.is_empty() && !catalog.iter().any(|r| r.version == form.version) {
@@ -169,6 +170,7 @@ pub async fn view(
             .bind(category_id)
             .bind(PAGE_SIZE + 1)
             .bind(offset)
+            .bind(can_read_hidden(user.as_ref()))
             .fetch_all(&mut *tx).await?
     } else {
         Vec::new()

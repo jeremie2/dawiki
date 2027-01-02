@@ -35,12 +35,13 @@ def main():
                     for t, cols in columns.items()}
         before = snapshot()
         apply(db, [p for p in MIGRATIONS if p.name == NAME])
-        apply(fresh, MIGRATIONS)
+        apply(fresh, [p for p in MIGRATIONS if p.name <= NAME])
         assert before == snapshot()
         assert db.execute("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").fetchall() == (
             fresh.execute("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").fetchall())
         assert db.execute("SELECT id,is_protected,protection_version FROM pages ORDER BY id").fetchall() == [
             (1,1,0),(2,0,0),(3,0,0),(4,0,0),(5,0,0),(6,0,0)]
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
         assert db.execute(COUNT).fetchone() == (1,)
         for payload in [(4,2,"Page2",0,0,None),(999,2,"Page2",0,1,None),(4,999,"Page2",0,1,None),
                         (4,2,"",0,1,None),(4,2,"Page2",0,2,None),(4,2,"Page2",0,1,"x"*251)]:

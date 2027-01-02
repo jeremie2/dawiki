@@ -17,13 +17,15 @@ APPEND = query(STORE, "INSERT INTO page_revisions")
 RELEASES = query("src/page_metadata.rs", "INSERT INTO page_revision_ubuntu_releases")
 CACHE = query(STORE, "SELECT title, markdown,")
 TOUCH = query(STORE, "UPDATE pages SET title = ?, updated_at")
-PREFLIGHT = query("src/routes/editing.rs", "SELECT EXISTS(SELECT 1 FROM pages WHERE id = ? AND markdown = ?")
+from maintenance_policy_sql import query as constant
+PREFLIGHT = constant("src/routes/editing.rs", "REUSE_CACHE_SQL")
 
 
 def main():
     with database() as db:
         apply(db, MIGRATIONS)
         db.execute("INSERT INTO users(id,nickname,email,role) VALUES(1,'editor','editor@example.invalid','user')")
+        db.execute("INSERT INTO user_sessions(user_id,token_hash,expires_at) VALUES(1,'session-1','2099-01-01 00:00:00')")
         db.execute("""INSERT INTO pages(id,path,title,markdown,html,toc_html,render_version)
                       VALUES(1,'Guide','Guide','Markdown','<p>Markdown</p>','',3),
                             (2,'Other','Other','Other','<p>Other</p>','',3)""")
@@ -52,9 +54,9 @@ def main():
         assert ids(HISTORY, other) == []
         db.commit()
 
-        assert db.execute(PREFLIGHT, (1, "Markdown", 3)).fetchone() == (1,)
-        assert db.execute(PREFLIGHT, (1, "Changed", 3)).fetchone() == (0,)
-        assert db.execute(PREFLIGHT, (1, "Markdown", 2)).fetchone() == (0,)
+        assert db.execute(PREFLIGHT, (1, "Markdown", 3, 1, "session-1")).fetchone() == (1,)
+        assert db.execute(PREFLIGHT, (1, "Changed", 3, 1, "session-1")).fetchone() == (0,)
+        assert db.execute(PREFLIGHT, (1, "Markdown", 2, 1, "session-1")).fetchone() == (0,)
         assert db.execute(CACHE, (3, 1)).fetchone() == ("Guide", "Markdown", 1)
 
         # Execute the metadata-only branch; prove no cache/reference columns were touched.

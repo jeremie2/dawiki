@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use tera::Context;
 
 use crate::app_state::AppState;
-use crate::routes::auth::{contribution_forbidden, contribution_session, current_user, restore_form_token, UserRole};
+use crate::routes::auth::{contribution_forbidden, contribution_session, current_user, current_user_on, restore_form_token, CurrentUser, UserRole};
 use crate::error::AppError;
 use crate::edit_locks;
 use crate::markdown::render_markdown;
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
-use crate::page_path::{normalize_page_path, normalize_writable_page_path, page_title_from_path};
+use crate::page_path::{encoded_page_url, normalize_page_path, normalize_writable_page_path, page_title_from_path};
 use super::redirects;
 use crate::{page_categories, page_metadata::{self, MetadataInput}, revision_store};
 
@@ -41,19 +41,82 @@ pub struct SavePageResponse {
     pub redirect_url: String,
 }
 
-/// Only one representation of the current content is fetched: the source,
-/// or the complete rendering produced by the current renderer version.
+/// Public identity, effective ACL and lifecycle information. Free-text
+/// lifecycle reasons are returned only when the viewer may read the content.
 #[derive(sqlx::FromRow)]
-struct PageRow {
+struct PageAccess {
     id: i64,
     title: String,
-    markdown: Option<String>,
-    html: Option<String>,
-    toc_html: Option<String>,
-    is_protected: i64,
+    is_hidden: bool,
+    is_protected: bool,
     write_restricted: i64,
     trashed_at: Option<String>,
     trash_reason: Option<String>,
+}
+
+const PAGE_ACCESS_SQL: &str = "
+    SELECT id, title, is_hidden, is_protected, effective_write_restricted AS write_restricted,
+           trashed_at, CASE WHEN is_hidden=0 OR ?2 THEN trash_reason END AS trash_reason
+    FROM pages WHERE path=?1";
+
+async fn page_access(
+    connection: &mut sqlx::SqliteConnection, path: &str, privileged: bool,
+) -> Result<Option<PageAccess>, AppError> {
+    Ok(sqlx::query_as::<_, PageAccess>(PAGE_ACCESS_SQL)
+        .bind(path).bind(privileged).fetch_optional(connection).await?)
+}
+
+impl PageAccess {
+    fn restricted(&self, user: Option<&CurrentUser>) -> bool {
+        self.is_hidden && !can_read_hidden(user)
+    }
+
+    fn insert_actions(&self, context: &mut Context, path: &str, user: Option<&CurrentUser>) {
+        context.insert("is_hidden", &self.is_hidden);
+        context.insert("content_restricted", &self.restricted(user));
+        context.insert("is_protected", &self.is_protected);
+        context.insert("page_trashed_at", &self.trashed_at);
+        context.insert("page_trash_reason", &self.trash_reason);
+        context.insert("page_actions_visible", &true);
+        context.insert("can_edit_page", &user.is_some_and(|u| {
+            u.can_contribute && can_edit_restricted(u.role, self.write_restricted)
+        }));
+        let manage = user.is_some_and(|u| u.can_contribute && can_edit_protected(u.role));
+        context.insert("can_manage_lifecycle", &manage);
+        if manage {
+            context.insert("visibility_url", &format!("/~visibilita{}", encoded_page_url(path)));
+        }
+    }
+}
+
+/// Only fetch the chosen cached/source representation, after authorization.
+#[derive(sqlx::FromRow)]
+struct PageContent {
+    markdown: Option<String>,
+    html: Option<String>,
+    toc_html: Option<String>,
+}
+
+const PAGE_SOURCE_SQL: &str = "
+    SELECT markdown, NULL AS html, NULL AS toc_html FROM pages
+    WHERE id=?1 AND (is_hidden=0 OR ?2)";
+const PAGE_CONTENT_SQL: &str = "
+    SELECT CASE WHEN render_version = ?1 AND html IS NOT NULL AND toc_html IS NOT NULL
+                THEN NULL ELSE markdown END AS markdown,
+           CASE WHEN render_version = ?1 AND html IS NOT NULL AND toc_html IS NOT NULL
+                THEN html END AS html,
+           CASE WHEN render_version = ?1 AND html IS NOT NULL AND toc_html IS NOT NULL
+                THEN toc_html END AS toc_html
+    FROM pages WHERE id=?2 AND (is_hidden=0 OR ?3)";
+
+/// Reading is not a contribution: emergency level 3 still permits staff
+/// to read hidden content, unless maintenance or their session excludes them.
+pub(super) fn can_read_hidden(user: Option<&CurrentUser>) -> bool {
+    user.is_some_and(|u| can_edit_protected(u.role))
+}
+
+fn content_forbidden() -> Response {
+    redirects::no_store((StatusCode::FORBIDDEN, "Contenuto temporaneamente riservato.").into_response())
 }
 
 #[derive(Serialize)]
@@ -112,25 +175,38 @@ struct RecentChange {
     created_at: String,
     comment: Option<String>,
     revision_kind: String,
+    content_restricted: bool,
 }
+
+const RECENT_CHANGES_SQL: &str = "
+    SELECT p.path, r.revision_number, u.nickname AS author, r.created_at,
+           CASE WHEN p.is_hidden=0 OR ?1 THEN r.comment END AS comment, r.revision_kind,
+           (p.is_hidden <> 0 AND NOT ?1) AS content_restricted
+    FROM page_revisions r
+    JOIN pages p ON p.id = r.page_id
+    LEFT JOIN users u ON u.id = r.author_id
+    ORDER BY r.created_at DESC, r.id DESC
+    LIMIT 50";
+
+const HISTORY_SQL: &str = "
+    SELECT r.revision_number, u.nickname AS author, r.created_at,
+           CASE WHEN p.is_hidden=0 OR ?2 THEN r.comment END AS comment, r.revision_kind
+    FROM page_revisions r JOIN pages p ON p.id=r.page_id
+    LEFT JOIN users u ON u.id = r.author_id
+    WHERE r.page_id = ?1
+    ORDER BY r.revision_number DESC";
 
 /// Shows the latest saved revisions across all public pages.
 pub async fn view_recent_changes(
     State(state): State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
 ) -> AppResult {
-    let changes = sqlx::query_as::<_, RecentChange>(
-        "SELECT p.path, r.revision_number, u.nickname AS author, r.created_at, r.comment, r.revision_kind
-         FROM page_revisions r
-         JOIN pages p ON p.id = r.page_id
-         LEFT JOIN users u ON u.id = r.author_id
-         ORDER BY r.created_at DESC, r.id DESC
-         LIMIT 50",
-    )
-    .fetch_all(&state.database)
-    .await?;
-
-    let user = current_user(&state, &headers).await?;
+    let mut tx = state.database.begin().await?;
+    let user = current_user_on(&mut tx, &headers).await?;
+    let changes = sqlx::query_as::<_, RecentChange>(RECENT_CHANGES_SQL)
+        .bind(can_read_hidden(user.as_ref()))
+        .fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     let mut context = Context::new();
     insert_navigation_context(&mut context, user.as_ref());
     context.insert("changes", &changes);
@@ -147,42 +223,23 @@ pub async fn view_history(
     let path = normalize_page_path(&raw_path)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
-    let page = sqlx::query_as::<_, (i64, String, i64, i64, Option<String>, Option<String>)>(
-        "SELECT id, title, is_protected, write_restricted, trashed_at, trash_reason FROM pages WHERE path = ?",
-    )
-    .bind(&path)
-    .fetch_optional(&state.database)
-    .await?;
-    let Some((page_id, title, is_protected, write_restricted, trashed_at, trash_reason)) = page else {
-        return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
+    let mut tx = state.database.begin().await?;
+    let user = current_user_on(&mut tx, &headers).await?;
+    let privileged = can_read_hidden(user.as_ref());
+    let Some(page) = page_access(&mut tx, &path, privileged).await? else {
+        return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
     };
-
-    // LEFT JOIN keeps revisions whose original author is unknown or deleted.
-    let revisions = sqlx::query_as::<_, RevisionSummary>(
-        "SELECT r.revision_number, u.nickname AS author, r.created_at, r.comment, r.revision_kind
-         FROM page_revisions r
-         LEFT JOIN users u ON u.id = r.author_id
-         WHERE r.page_id = ?
-         ORDER BY r.revision_number DESC",
-    )
-    .bind(page_id)
-    .fetch_all(&state.database)
-    .await?;
-
-    let mut context = page_view_context(&path, &title, "", "");
-    let user = current_user(&state, &headers).await?;
+    let restricted = page.restricted(user.as_ref());
+    let revisions = sqlx::query_as::<_, RevisionSummary>(HISTORY_SQL)
+        .bind(page.id).bind(privileged)
+        .fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let mut context = page_view_context(&path, &page.title, "", "");
     insert_navigation_context(&mut context, user.as_ref());
-    context.insert("page_actions_visible", &true);
+    page.insert_actions(&mut context, &path, user.as_ref());
     context.insert("show_history", &true);
-    context.insert("is_protected", &(is_protected != 0));
-    context.insert("can_edit_page", &user.as_ref().is_some_and(|u| {
-        u.can_contribute && can_edit_restricted(u.role, write_restricted)
-    }));
-    context.insert("page_trashed_at", &trashed_at);
-    context.insert("page_trash_reason", &trash_reason);
-    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| u.can_contribute && can_edit_protected(u.role)));
     context.insert("revisions", &revisions);
-    if revisions.len() >= 2 {
+    if !restricted && revisions.len() >= 2 {
         context.insert("diff_old", &revisions[1].revision_number);
         context.insert("diff_new", &revisions[0].revision_number);
     }
@@ -206,6 +263,15 @@ struct RevisionRow {
     trash_reason: Option<String>,
 }
 
+const REVISION_CONTENT_SQL: &str = "SELECT r.id, r.title, r.markdown, r.revision_number, u.nickname AS author,
+                r.created_at, r.comment, r.revision_kind,
+                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision,
+                p.effective_write_restricted AS write_restricted, p.trashed_at, p.trash_reason
+         FROM pages p
+         JOIN page_revisions r ON r.page_id = p.id
+         LEFT JOIN users u ON u.id = r.author_id
+         WHERE p.path = ?1 AND r.revision_number = ?2 AND (p.is_hidden=0 OR ?3)";
+
 /// Renders a numbered revision without offering editing actions.
 pub async fn view_revision(
     State(state): State<std::sync::Arc<AppState>>,
@@ -216,18 +282,17 @@ pub async fn view_revision(
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
     let mut tx = state.database.begin().await?;
-    let revision = sqlx::query_as::<_, RevisionRow>(
-        "SELECT r.id, r.title, r.markdown, r.revision_number, u.nickname AS author,
-                r.created_at, r.comment, r.revision_kind,
-                (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision,
-                p.write_restricted, p.trashed_at, p.trash_reason
-         FROM pages p
-         JOIN page_revisions r ON r.page_id = p.id
-         LEFT JOIN users u ON u.id = r.author_id
-         WHERE p.path = ? AND r.revision_number = ?",
-    )
+    let user = current_user_on(&mut tx, &headers).await?;
+    let Some(page) = page_access(&mut tx, &path, can_read_hidden(user.as_ref())).await? else {
+        return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
+    };
+    if page.restricted(user.as_ref()) {
+        return Ok(content_forbidden());
+    }
+    let revision = sqlx::query_as::<_, RevisionRow>(REVISION_CONTENT_SQL)
     .bind(&path)
     .bind(number)
+    .bind(can_read_hidden(user.as_ref()))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(revision) = revision else {
@@ -241,7 +306,6 @@ pub async fn view_revision(
 
     let rendered = render_markdown(&revision.markdown)?;
     let mut context = page_view_context(&path, &revision.title, &rendered.html, &rendered.toc_html);
-    let user = current_user(&state, &headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
     if revision.revision_number < revision.current_revision && user.as_ref().is_some_and(|u| {
         u.can_contribute && can_edit_restricted(u.role, revision.write_restricted)
@@ -251,6 +315,7 @@ pub async fn view_revision(
     context.insert("page_trashed_at", &revision.trashed_at);
     context.insert("page_trash_reason", &revision.trash_reason);
     context.insert("show_revision", &true);
+    context.insert("is_hidden", &page.is_hidden);
     context.insert("revision", &revision);
     context.insert("page_metadata", &metadata.view());
     context.insert("page_categories", &page_categories::links(metadata.categories()));
@@ -278,17 +343,18 @@ pub async fn show_restore_form(
     Query(query): Query<RestoreQuery>,
     headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
-        "SELECT p.id, p.title, p.write_restricted,
+        "SELECT p.id, p.title, p.effective_write_restricted,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p JOIN page_revisions r ON r.page_id = p.id
          WHERE p.path = ? AND r.revision_number = ?",
-    ).bind(&path).bind(number).fetch_optional(&state.database).await?;
+    ).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
     let Some((page_id, title, protection, current)) = row else {
         return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
     };
@@ -296,11 +362,10 @@ pub async fn show_restore_form(
     if !can_edit_restricted(user.role, protection) {
         return Ok((StatusCode::FORBIDDEN, "Non hai i permessi per modificare questa pagina.").into_response());
     }
-    let mut connection = state.database.acquire().await?;
-    if let Some(lock) = edit_locks::active_lock(&mut connection, page_id).await? {
+    if let Some(lock) = edit_locks::active_lock(&mut tx, page_id).await? {
         return Ok((StatusCode::CONFLICT, format!("Pagina in modifica da {}. Riprova più tardi.", lock.nickname)).into_response());
     }
-    drop(connection);
+    tx.commit().await?;
     if number >= current {
         return Ok(Redirect::to(&format!("/~storico/{path}")).into_response());
     }
@@ -367,7 +432,7 @@ pub async fn restore_revision(
             "SELECT p.id,
                     (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id),
                     EXISTS (SELECT 1 FROM users u WHERE u.id = ?
-                            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin')))
+                            AND (p.effective_write_restricted = 0 OR u.role IN ('staff', 'admin')))
              FROM pages p JOIN page_revisions r ON r.page_id = p.id
              WHERE p.path = ? AND r.revision_number = ?",
         ).bind(user.id).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
@@ -394,7 +459,7 @@ const RESTORE_GUARD_SQL: &str = "UPDATE pages SET updated_at = updated_at
     WHERE path = ? AND id = ?
     AND EXISTS (
         SELECT 1 FROM users u WHERE u.id = ?
-        AND (pages.write_restricted = 0 OR u.role IN ('staff', 'admin'))
+        AND (pages.effective_write_restricted = 0 OR u.role IN ('staff', 'admin'))
     )
     AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = pages.id) = ?
     AND NOT EXISTS (SELECT 1 FROM page_edit_locks WHERE page_id = pages.id AND expires_at > CURRENT_TIMESTAMP)
@@ -435,6 +500,11 @@ fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
     }).collect()
 }
 
+const DIFF_CONTENT_SQL: &str = "SELECT r.id, r.title, r.markdown FROM page_revisions r
+         JOIN pages p ON p.id = r.page_id
+         WHERE p.path = ?1 AND r.revision_number IN (?2, ?3) AND (p.is_hidden=0 OR ?4)
+         ORDER BY r.revision_number";
+
 /// Compare two snapshots of the same public page.
 pub async fn view_diff(
     State(state): State<std::sync::Arc<AppState>>,
@@ -448,12 +518,15 @@ pub async fn view_diff(
         return Err(AppError::BadRequest("Seleziona due revisioni distinte in ordine cronologico.".into()));
     }
     let mut tx = state.database.begin().await?;
-    let rows = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT r.id, r.title, r.markdown FROM page_revisions r
-         JOIN pages p ON p.id = r.page_id
-         WHERE p.path = ? AND r.revision_number IN (?, ?)
-         ORDER BY r.revision_number",
-    ).bind(&path).bind(query.old).bind(query.new)
+    let user = current_user_on(&mut tx, &headers).await?;
+    let Some(page) = page_access(&mut tx, &path, can_read_hidden(user.as_ref())).await? else {
+        return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
+    };
+    if page.restricted(user.as_ref()) {
+        return Ok(content_forbidden());
+    }
+    let rows = sqlx::query_as::<_, (i64, String, String)>(DIFF_CONTENT_SQL)
+        .bind(&path).bind(query.old).bind(query.new).bind(can_read_hidden(user.as_ref()))
         .fetch_all(&mut *tx).await?;
     let [old, new] = rows.as_slice() else {
         return Err(AppError::NotFound("Pagina o revisione non trovata.".into()));
@@ -470,9 +543,9 @@ pub async fn view_diff(
     let lines = tokio::task::spawn_blocking(move || diff_lines(&old_text, &new_text))
         .await.map_err(|e| AppError::Internal(e.to_string()))?;
     let mut context = page_view_context(&path, &new.1, "", "");
-    let user = current_user(&state, &headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
     context.insert("show_diff", &true);
+    context.insert("is_hidden", &page.is_hidden);
     context.insert("old_number", &query.old);
     context.insert("new_number", &query.new);
     context.insert("old_title", &old.1);
@@ -517,47 +590,37 @@ async fn view_page_by_path(
     show_source: bool,
 ) -> AppResult {
     let mut tx = state.database.begin().await?;
-    let page = if show_source {
-        sqlx::query_as::<_, PageRow>(
-            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected, write_restricted, trashed_at, trash_reason
-             FROM pages WHERE path = ?",
-        )
-        .bind(path)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else {
-        // Select only the usable representation in SQLite. A cache hit must
-        // not load Markdown into Rust; a miss must not load obsolete HTML.
-        sqlx::query_as::<_, PageRow>(
-            "SELECT id, title, is_protected, write_restricted, trashed_at, trash_reason,
-                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
-                     THEN NULL ELSE markdown END AS markdown,
-                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
-                     THEN html END AS html,
-                CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
-                     THEN toc_html END AS toc_html
-             FROM pages WHERE path = ?",
-        )
-        .bind(RENDER_VERSION)
-        .bind(RENDER_VERSION)
-        .bind(RENDER_VERSION)
-        .bind(path)
-        .fetch_optional(&mut *tx)
-        .await?
-    };
-
-    let Some(page) = page else {
+    let user = current_user_on(&mut tx, headers).await?;
+    let Some(page) = page_access(&mut tx, path, can_read_hidden(user.as_ref())).await? else {
         // Only ordinary page requests follow aliases. Editor, attachment and
         // revision endpoints require a real canonical page path.
         if !show_source && let Some(target) = redirects::resolve(&mut tx, path).await? {
             tx.commit().await?;
             return Ok(redirects::page_redirect(&target));
         }
-        return Err(AppError::NotFound(format!("La pagina /{} non esiste.", path)));
+        return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
     };
-
-    // Read content and metadata from the same SQLite snapshot.
-    let metadata = if show_source {
+    let restricted = page.restricted(user.as_ref());
+    if restricted && show_source {
+        return Ok(content_forbidden());
+    }
+    // Never fetch the hidden Markdown, HTML, TOC or guide metadata for an
+    // unauthorized reader. The categories are explicitly public.
+    let content = if restricted {
+        None
+    } else if show_source {
+        Some(sqlx::query_as::<_, PageContent>(PAGE_SOURCE_SQL)
+            .bind(page.id).bind(can_read_hidden(user.as_ref())).fetch_one(&mut *tx).await?)
+    } else {
+        Some(sqlx::query_as::<_, PageContent>(PAGE_CONTENT_SQL)
+            .bind(RENDER_VERSION).bind(page.id).bind(can_read_hidden(user.as_ref())).fetch_one(&mut *tx).await?)
+    };
+    let public_categories = if restricted {
+        Some(page_categories::load_current(&mut tx, page.id).await?)
+    } else {
+        None
+    };
+    let metadata = if show_source || restricted {
         None
     } else {
         Some(page_metadata::load_current(&mut tx, page.id).await?)
@@ -577,23 +640,28 @@ async fn view_page_by_path(
     // Source view bypasses the parser; Tera escapes the original text.
     // The persistent cache contains only server-generated, sanitized output.
     // On a miss, use the same renderer as on save, outside the transaction.
-    let mut context = match (
-        show_source, page.markdown.as_deref(), page.html.as_deref(), page.toc_html.as_deref(),
-    ) {
-        (true, Some(markdown), None, None) => {
-            let mut context = page_view_context(path, &page.title, "", "");
-            context.insert("markdown", &markdown);
-            context
+    let mut context = if let Some(content) = content {
+        match (show_source, content.markdown.as_deref(), content.html.as_deref(), content.toc_html.as_deref()) {
+            (true, Some(markdown), None, None) => {
+                let mut context = page_view_context(path, &page.title, "", "");
+                context.insert("markdown", &markdown);
+                context
+            }
+            (false, None, Some(html), Some(toc_html)) => {
+                page_view_context(path, &page.title, html, toc_html)
+            }
+            (false, Some(markdown), None, None) => {
+                let rendered = render_markdown(markdown)?;
+                page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
+            }
+            _ => return Err(AppError::Internal("Stato del contenuto della pagina non valido.".into())),
         }
-        (false, None, Some(html), Some(toc_html)) => {
-            page_view_context(path, &page.title, html, toc_html)
-        }
-        (false, Some(markdown), None, None) => {
-            let rendered = render_markdown(markdown)?;
-            page_view_context(path, &page.title, &rendered.html, &rendered.toc_html)
-        }
-        _ => return Err(AppError::Internal("Stato del contenuto della pagina non valido.".into())),
+    } else {
+        page_view_context(path, &page.title, "", "")
     };
+    if let Some(categories) = public_categories {
+        context.insert("page_categories", &page_categories::links(&categories));
+    }
     if let (Some(metadata), Some(guide)) = (metadata, guide) {
         context.insert("page_categories", &page_categories::links(metadata.categories()));
         // Historical revisions retain their dedicated snapshot notice.
@@ -606,15 +674,8 @@ async fn view_page_by_path(
     if !show_source && page.trashed_at.is_none() {
         context.insert("subpages_url", &super::search::subpages_url(path));
     }
-    let user = current_user(state, headers).await?;
     insert_navigation_context(&mut context, user.as_ref());
-    let allowed = user.as_ref().is_some_and(|u| u.can_contribute && can_edit_restricted(u.role, page.write_restricted));
-    context.insert("page_actions_visible", &true);
-    context.insert("can_edit_page", &allowed);
-    context.insert("is_protected", &(page.is_protected != 0));
-    context.insert("page_trashed_at", &page.trashed_at);
-    context.insert("page_trash_reason", &page.trash_reason);
-    context.insert("can_manage_lifecycle", &user.as_ref().is_some_and(|u| u.can_contribute && can_edit_protected(u.role)));
+    page.insert_actions(&mut context, path, user.as_ref());
 
     render_template(state, if show_source { "page_source.html" } else { "page_view.html" }, context).await
 }
@@ -624,16 +685,16 @@ pub async fn show_create_form(
     State(state): State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
     if !user.can_contribute { return Ok(contribution_forbidden()); }
-    let mut connection = state.database.acquire().await?;
     let editor_metadata = page_metadata::EditorMetadata::load(
-        &mut connection, &page_metadata::PageMetadata::default(),
+        &mut tx, &page_metadata::PageMetadata::default(),
     ).await?;
-    let recent_comments = revision_store::recent_comments(&mut connection, user.id).await?;
-    drop(connection);
+    let recent_comments = revision_store::recent_comments(&mut tx, user.id).await?;
+    tx.commit().await?;
     let mut context = page_editor_context(
         "Crea nuova pagina",
         "create",
@@ -840,8 +901,9 @@ pub(super) fn render_with_site(
     settings.insert_public_context(&mut context);
     let html = state.tera.render(template_name, &context)?;
     let mut response = Html(html).into_response();
-    // HTML contains live session navigation and moderation settings.
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    // HTML may contain content that subsequently becomes hidden, as well as
+    // live session navigation. Never store dynamically rendered wiki HTML.
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
 }
 
@@ -850,7 +912,7 @@ pub(super) fn can_edit_protected(role: UserRole) -> bool {
     matches!(role, UserRole::Staff | UserRole::Admin)
 }
 
-/// The derived database flag covers protection AND lifecycle state.
+/// The effective derived database flag covers protection, lifecycle and visibility.
 pub(super) fn can_edit_restricted(role: UserRole, write_restricted: i64) -> bool {
     write_restricted == 0 || can_edit_protected(role)
 }

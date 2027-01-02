@@ -9,7 +9,10 @@
     {% if is_protected %}
         <p>La protezione verrà rimossa. La pagina e i suoi allegati saranno modificabili dagli utenti secondo i permessi vigenti.</p>
     {% else %}
-        <p>La pagina rimarrà consultabile da tutti. Solo staff e amministratori autorizzati potranno modificare la pagina o gestirne gli allegati. Eventuali blocchi di modifica degli utenti non più autorizzati verranno liberati.</p>
+        <p>La visibilità del contenuto rimarrà invariata. Solo staff e amministratori autorizzati potranno modificare la pagina o gestirne gli allegati. Eventuali blocchi di modifica degli utenti non più autorizzati verranno liberati.</p>
+    {% endif %}
+    {% if is_hidden %}
+        <p>Il contenuto della pagina è nascosto: questa impostazione rimarrà invariata.</p>
     {% endif %}
     {% if page_trashed_at %}
         <p>La pagina si trova nel cestino: i relativi permessi rimarranno in vigore fino al ripristino.</p>

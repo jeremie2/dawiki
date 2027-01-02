@@ -5,21 +5,26 @@ use crate::{error::AppError, page_categories, page_metadata::{self, PageMetadata
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
+const RECENT_COMMENTS_SQL: &str = "
+    SELECT r.comment FROM page_revisions r
+    JOIN pages p ON p.id=r.page_id JOIN users u ON u.id=r.author_id
+    WHERE r.author_id=? AND r.revision_kind='content'
+      AND r.comment IS NOT NULL AND trim(r.comment)<>''
+      AND (p.is_hidden=0 OR u.role IN ('staff','admin'))
+    GROUP BY r.comment
+    ORDER BY MAX(r.id) DESC
+    LIMIT 20";
+
 /// Recent distinct comments from this author, newest revision first.
+/// The caller has resolved the exact session in the same read snapshot.
 pub async fn recent_comments(
     connection: &mut SqliteConnection,
     author_id: i64,
 ) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT comment FROM page_revisions
-         WHERE author_id = ? AND revision_kind = 'content' AND comment IS NOT NULL AND trim(comment) <> ''
-         GROUP BY comment
-         ORDER BY MAX(id) DESC
-         LIMIT 20",
-    )
-    .bind(author_id)
-    .fetch_all(connection)
-    .await
+    sqlx::query_scalar(RECENT_COMMENTS_SQL)
+        .bind(author_id)
+        .fetch_all(connection)
+        .await
 }
 
 /// Append title, Markdown, forum topic, releases and categories atomically.

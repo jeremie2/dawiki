@@ -16,7 +16,7 @@ use crate::{
     render_cache::RENDER_VERSION,
 };
 use super::{
-    auth::{contribution_session, current_user, page_delete_form_token, page_delete_scope},
+    auth::{contribution_session, current_user, current_user_on, page_delete_form_token, page_delete_scope},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult, HOME_PAGE_PATH},
 };
 
@@ -115,14 +115,14 @@ pub async fn show(
     Path(raw_path): Path<String>,
     headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
     if !user.can_contribute || !can_edit_protected(user.role) {
         return Ok(problem(StatusCode::FORBIDDEN, "Solo staff e amministratori possono eliminare pagine."));
     }
     let path = path_or_error(&raw_path)?;
-    let mut tx = state.database.begin().await?;
     if !attachment_trash::staff_allowed(&mut tx, user.id).await? {
         return Ok(problem(StatusCode::FORBIDDEN, "Permessi non validi."));
     }

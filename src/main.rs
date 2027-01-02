@@ -150,6 +150,8 @@ async fn main() {
         .route("/~stato-pagina/{*path}", get(routes::page_lifecycle::show).post(routes::page_lifecycle::apply))
         .route("/~protezione/{*path}", get(routes::page_protection::show).post(routes::page_protection::apply)
             .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/~visibilita/{*path}", get(routes::page_visibility::show).post(routes::page_visibility::apply)
+            .route_layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/~storico/{*path}", get(routes::pages::view_history))
         .route("/~sorgente/{*path}", get(routes::pages::view_source))
         .route("/~archivio-allegati", get(routes::page_attachments::archive))

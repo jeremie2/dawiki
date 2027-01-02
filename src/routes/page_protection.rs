@@ -12,7 +12,7 @@ use sqlx::SqliteConnection;
 use crate::{app_state::AppState, error::AppError, page_path::{encoded_page_url, normalize_page_path}};
 use super::{
     admin::normalize_reason,
-    auth::{contribution_session, current_user, protection_form_token},
+    auth::{contribution_session, current_user, current_user_on, protection_form_token},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult},
     redirects::{no_store, staff_allowed},
 };
@@ -61,22 +61,24 @@ pub async fn show(
 }
 
 async fn show_inner(state: &AppState, raw_path: &str, headers: &HeaderMap) -> AppResult {
-    let Some(user) = current_user(state, headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
     if !user.can_contribute || !can_edit_protected(user.role) {
         return Ok(forbidden());
     }
     let path = normalize_page_path(raw_path).map_err(|e| AppError::BadRequest(e.to_string()))?;
-    let page = {
-        let mut connection = state.database.acquire().await?;
-        lookup(&mut connection, &path).await?
-    };
+    let page = lookup(&mut tx, &path).await?;
+    let is_hidden: bool = sqlx::query_scalar("SELECT is_hidden FROM pages WHERE id=?")
+        .bind(page.id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     let csrf = protection_form_token(headers, page.id, page.protection_version)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let mut context = page_view_context(&path, &page.title, "", "");
     insert_navigation_context(&mut context, Some(&user));
     context.insert("is_protected", &page.is_protected);
+    context.insert("is_hidden", &is_hidden);
     context.insert("page_trashed_at", &page.trashed_at);
     context.insert("page_trash_reason", &page.trash_reason);
     context.insert("page_id", &page.id);
