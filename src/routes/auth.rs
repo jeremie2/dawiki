@@ -246,6 +246,11 @@ pub(super) fn protection_form_token(headers: &HeaderMap, page_id: i64, version: 
     session_token(headers).map(|token| token_hash(&format!("page-protection:{page_id}:{version}:{token}")))
 }
 
+/// Visibility uses its own token scope; protection forms cannot be replayed here.
+pub(super) fn visibility_form_token(headers: &HeaderMap, page_id: i64, version: i64) -> Option<String> {
+    session_token(headers).map(|token| token_hash(&format!("page-visibility:{page_id}:{version}:{token}")))
+}
+
 /// Separate public CSRF tokens and private snapshot scope for destructive forms.
 pub fn page_delete_form_token(headers: &HeaderMap, page_id: i64) -> Option<String> {
     session_token(headers).map(|token| token_hash(&format!("page-delete:{page_id}:{token}")))

@@ -83,6 +83,9 @@ def main():
         assert db.execute("SELECT page_id,attachment_id,file_name FROM attachment_references ORDER BY page_id").fetchall()==[(1,7,"img.png"),(2,7,"img.png")]
         assert db.execute("SELECT is_protected,trashed_by,trash_reason,render_version,html FROM pages WHERE id=1").fetchone()==(1,2,"Old",3,"<p>cache</p>")
 
+        # Current Rust permission SQL requires the latest schema. Historical
+        # migration assertions above intentionally ran at their original boundary.
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
         # Non-attachment revisions, including rename, invalidate an editor's old base revision.
         locks = (PROJECT / "src/edit_locks.rs").read_text()
         acquire = re.search(r'const ACQUIRE_SQL: &str = "(.*?)";',locks,re.S).group(1)

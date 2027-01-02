@@ -1,5 +1,5 @@
-//! Public read-only media endpoint. Attachments are public like current pages;
-//! future read ACLs must be enforced here as well. Trash previews are private.
+//! Active attachments remain public even if their owner page is hidden.
+//! Trash previews retain their existing private management permissions.
 use std::{io, sync::Arc};
 
 use axum::{
@@ -80,7 +80,7 @@ pub async fn serve_trashed(
         "SELECT a.file_name,t.storage_key,t.media_type,t.size_bytes
          FROM attachment_trash t JOIN attachments a ON a.id=t.attachment_id
          LEFT JOIN pages p ON p.id=a.owner_page_id JOIN users u ON u.id=?
-         WHERE t.id=? AND t.purge_pending=0 AND (u.role IN ('staff','admin') OR (u.role='user' AND p.write_restricted=0))",
+         WHERE t.id=? AND t.purge_pending=0 AND (u.role IN ('staff','admin') OR (u.role='user' AND p.effective_write_restricted=0))",
     ).bind(actor.id).bind(id).fetch_optional(&state.database).await;
     let (name, key, stored_type, size) = match row {
         Ok(Some(row)) => row,

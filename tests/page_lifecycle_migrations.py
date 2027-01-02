@@ -69,6 +69,9 @@ def main():
         assert db.execute("SELECT write_restricted FROM pages WHERE id=2").fetchone() == (0,)
         print("PASS: valid independent lifecycle state, FK, original revision and metadata constraints")
 
+        # Current Rust permission SQL requires the latest schema. Historical
+        # migration assertions above intentionally ran at their original boundary.
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
         # Run the actual Rust SQL for lease acquisition, renewal, consumption,
         # and historical restore. Lifecycle events invalidate older editors.
         lock_source = (PROJECT / "src/edit_locks.rs").read_text()

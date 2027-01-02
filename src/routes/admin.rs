@@ -979,7 +979,8 @@ const LOG_COUNT_SQL: &str = "
          + (SELECT COUNT(*) FROM admin_trust_changes)
          + (SELECT COUNT(*) FROM admin_site_moderation_changes)
          + (SELECT COUNT(*) FROM admin_maintenance_changes)
-         + (SELECT COUNT(*) FROM page_protection_changes)";
+         + (SELECT COUNT(*) FROM page_protection_changes)
+         + (SELECT COUNT(*) FROM page_visibility_changes)";
 const LOG_SQL: &str = "
     WITH events AS (
         SELECT id,actor_id,target_id,old_role,new_role,reason,created_at,
@@ -988,7 +989,7 @@ const LOG_SQL: &str = "
                NULL AS old_level,NULL AS new_level,NULL AS old_registration,NULL AS new_registration,
                NULL AS old_notice,NULL AS new_notice,
                NULL AS old_enabled,NULL AS new_enabled,NULL AS old_message,NULL AS new_message,
-               NULL AS protection_page_id,NULL AS protection_path,NULL AS old_protected,NULL AS new_protected
+               NULL AS event_page_id,NULL AS event_page_path,NULL AS old_page_flag,NULL AS new_page_flag
         FROM admin_role_changes
         UNION ALL
         SELECT id,actor_id,target_id,NULL,NULL,reason,created_at,
@@ -1010,13 +1011,17 @@ const LOG_SQL: &str = "
         SELECT id,actor_id,NULL,NULL,NULL,reason,created_at,
                'protection',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,page_id,page_path,old_protected,new_protected
         FROM page_protection_changes
+        UNION ALL
+        SELECT id,actor_id,NULL,NULL,NULL,reason,created_at,
+               'visibility',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,page_id,page_path,old_hidden,new_hidden
+        FROM page_visibility_changes
     )
     SELECT l.actor_id, a.nickname AS actor, l.target_id, t.nickname AS target,
            l.old_role, l.new_role, l.reason, l.created_at, l.kind,
            l.old_state,l.old_suspended_until,l.new_state,l.new_suspended_until,l.old_trusted,l.new_trusted,
            l.old_level,l.new_level,l.old_registration,l.new_registration,l.old_notice,l.new_notice,
            l.old_enabled,l.new_enabled,l.old_message,l.new_message,
-           l.protection_page_id,l.protection_path,l.old_protected,l.new_protected
+           l.event_page_id,l.event_page_path,l.old_page_flag,l.new_page_flag
     FROM events l
     JOIN users a ON a.id=l.actor_id LEFT JOIN users t ON t.id=l.target_id
     ORDER BY l.created_at DESC, l.kind, l.id DESC
@@ -1049,10 +1054,10 @@ struct RoleLogEntry {
     new_enabled: Option<bool>,
     old_message: Option<String>,
     new_message: Option<String>,
-    protection_page_id: Option<i64>,
-    protection_path: Option<String>,
-    old_protected: Option<bool>,
-    new_protected: Option<bool>,
+    event_page_id: Option<i64>,
+    event_page_path: Option<String>,
+    old_page_flag: Option<bool>,
+    new_page_flag: Option<bool>,
 }
 
 pub async fn role_log(

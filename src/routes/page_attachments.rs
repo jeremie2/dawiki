@@ -191,7 +191,7 @@ fn management_url(path: &str) -> String {
 }
 
 async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
-    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected,write_restricted,trashed_at,trash_reason FROM pages WHERE path=?")
+    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected,effective_write_restricted AS write_restricted,trashed_at,trash_reason FROM pages WHERE path=?")
         .bind(path).fetch_optional(&state.database).await?
         .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
 }

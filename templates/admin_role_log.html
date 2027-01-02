@@ -16,7 +16,7 @@
                 <tr>
                     <td><time data-relative-date datetime="{{ entry.created_at | replace(from=" ", to="T") }}Z" title="{{ entry.created_at }} (UTC)">{{ entry.created_at }} (UTC)</time></td>
                     <td><a href="/~admin/utenti/{{ entry.actor_id }}">{{ entry.actor }}</a></td>
-                    <td>{% if entry.kind == "site" or entry.kind == "maintenance" %}Wiki{% elif entry.kind == "protection" %}{{ entry.protection_path }}{% if not entry.protection_page_id %} (pagina eliminata){% endif %}{% else %}<a href="/~admin/utenti/{{ entry.target_id }}">{{ entry.target }}</a>{% endif %}</td>
+                    <td>{% if entry.kind == "site" or entry.kind == "maintenance" %}Wiki{% elif entry.kind == "protection" or entry.kind == "visibility" %}{{ entry.event_page_path }}{% if not entry.event_page_id %} (pagina eliminata){% endif %}{% else %}<a href="/~admin/utenti/{{ entry.target_id }}">{{ entry.target }}</a>{% endif %}</td>
                     <td>{% if entry.kind == "role" %}{% if entry.new_role == "staff" %}Promozione: Utente → Staff{% else %}Retrocessione: Staff → Utente{% endif %}{% elif entry.kind == "site" %}
                         {% if entry.old_level != entry.new_level %}<div>Livello: {{ entry.old_level }} → {{ entry.new_level }}</div>{% endif %}
                         {% if entry.old_registration != entry.new_registration %}<div>Registrazioni in modalità ordinaria: {% if entry.old_registration %}aperte{% else %}chiuse{% endif %} → {% if entry.new_registration %}aperte{% else %}chiuse{% endif %}</div>{% endif %}
@@ -33,7 +33,9 @@
                             </details>
                         {% endif %}
                     {% elif entry.kind == "protection" %}
-                        {% if entry.new_protected %}Pagina protetta{% else %}Pagina sbloccata{% endif %}
+                        {% if entry.new_page_flag %}Pagina protetta{% else %}Pagina sbloccata{% endif %}
+                    {% elif entry.kind == "visibility" %}
+                        {% if entry.new_page_flag %}Contenuto nascosto{% else %}Contenuto reso visibile{% endif %}
                     {% elif entry.kind == "trust" %}{% if entry.new_trusted %}Fiducia assegnata{% else %}Fiducia revocata{% endif %}{% elif entry.new_state == "suspended" %}Sospensione fino al {{ entry.new_suspended_until }} (UTC){% elif entry.new_state == "blocked" %}Blocco a tempo indeterminato{% else %}Revoca del provvedimento{% endif %}</td>
                     <td>{{ entry.reason | default(value="—") }}</td>
                 </tr>

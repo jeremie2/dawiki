@@ -7,6 +7,7 @@ pub mod maintenance;
 pub mod page_attachments;
 pub mod page_lifecycle;
 pub mod page_protection;
+pub mod page_visibility;
 pub mod page_delete;
 pub mod page_rename;
 pub mod redirects;

@@ -44,7 +44,7 @@ const ACQUIRE_SQL: &str = "
     FROM pages p
     JOIN users u ON u.id = ?
     WHERE p.id = ?
-      AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin'))
+      AND (p.effective_write_restricted = 0 OR u.role IN ('staff', 'admin'))
       AND EXISTS (
           SELECT 1 FROM page_revisions WHERE page_id = p.id AND revision_number = ?
       )
@@ -108,7 +108,7 @@ const RENEW_SQL: &str = "
       AND EXISTS (
           SELECT 1 FROM pages p JOIN users u ON u.id = page_edit_locks.user_id
           WHERE p.id = page_edit_locks.page_id
-            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin'))
+            AND (p.effective_write_restricted = 0 OR u.role IN ('staff', 'admin'))
       )
     RETURNING expires_at
 ";
@@ -191,7 +191,7 @@ const CONSUME_SQL: &str = "
       AND EXISTS (
           SELECT 1 FROM pages p JOIN users u ON u.id = page_edit_locks.user_id
           WHERE p.id = page_edit_locks.page_id AND p.path = ?
-            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin'))
+            AND (p.effective_write_restricted = 0 OR u.role IN ('staff', 'admin'))
       )
     RETURNING page_id
 ";

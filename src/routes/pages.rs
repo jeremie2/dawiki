@@ -148,7 +148,7 @@ pub async fn view_history(
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
 
     let page = sqlx::query_as::<_, (i64, String, i64, i64, Option<String>, Option<String>)>(
-        "SELECT id, title, is_protected, write_restricted, trashed_at, trash_reason FROM pages WHERE path = ?",
+        "SELECT id, title, is_protected, effective_write_restricted AS write_restricted, trashed_at, trash_reason FROM pages WHERE path = ?",
     )
     .bind(&path)
     .fetch_optional(&state.database)
@@ -220,7 +220,7 @@ pub async fn view_revision(
         "SELECT r.id, r.title, r.markdown, r.revision_number, u.nickname AS author,
                 r.created_at, r.comment, r.revision_kind,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id) AS current_revision,
-                p.write_restricted, p.trashed_at, p.trash_reason
+                p.effective_write_restricted AS write_restricted, p.trashed_at, p.trash_reason
          FROM pages p
          JOIN page_revisions r ON r.page_id = p.id
          LEFT JOIN users u ON u.id = r.author_id
@@ -284,7 +284,7 @@ pub async fn show_restore_form(
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
-        "SELECT p.id, p.title, p.write_restricted,
+        "SELECT p.id, p.title, p.effective_write_restricted,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p JOIN page_revisions r ON r.page_id = p.id
          WHERE p.path = ? AND r.revision_number = ?",
@@ -367,7 +367,7 @@ pub async fn restore_revision(
             "SELECT p.id,
                     (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id),
                     EXISTS (SELECT 1 FROM users u WHERE u.id = ?
-                            AND (p.write_restricted = 0 OR u.role IN ('staff', 'admin')))
+                            AND (p.effective_write_restricted = 0 OR u.role IN ('staff', 'admin')))
              FROM pages p JOIN page_revisions r ON r.page_id = p.id
              WHERE p.path = ? AND r.revision_number = ?",
         ).bind(user.id).bind(&path).bind(number).fetch_optional(&mut *tx).await?;
@@ -394,7 +394,7 @@ const RESTORE_GUARD_SQL: &str = "UPDATE pages SET updated_at = updated_at
     WHERE path = ? AND id = ?
     AND EXISTS (
         SELECT 1 FROM users u WHERE u.id = ?
-        AND (pages.write_restricted = 0 OR u.role IN ('staff', 'admin'))
+        AND (pages.effective_write_restricted = 0 OR u.role IN ('staff', 'admin'))
     )
     AND (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = pages.id) = ?
     AND NOT EXISTS (SELECT 1 FROM page_edit_locks WHERE page_id = pages.id AND expires_at > CURRENT_TIMESTAMP)
@@ -519,7 +519,7 @@ async fn view_page_by_path(
     let mut tx = state.database.begin().await?;
     let page = if show_source {
         sqlx::query_as::<_, PageRow>(
-            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected, write_restricted, trashed_at, trash_reason
+            "SELECT id, title, markdown, NULL AS html, NULL AS toc_html, is_protected, effective_write_restricted AS write_restricted, trashed_at, trash_reason
              FROM pages WHERE path = ?",
         )
         .bind(path)
@@ -529,7 +529,7 @@ async fn view_page_by_path(
         // Select only the usable representation in SQLite. A cache hit must
         // not load Markdown into Rust; a miss must not load obsolete HTML.
         sqlx::query_as::<_, PageRow>(
-            "SELECT id, title, is_protected, write_restricted, trashed_at, trash_reason,
+            "SELECT id, title, is_protected, effective_write_restricted AS write_restricted, trashed_at, trash_reason,
                 CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
                      THEN NULL ELSE markdown END AS markdown,
                 CASE WHEN render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL
@@ -850,7 +850,7 @@ pub(super) fn can_edit_protected(role: UserRole) -> bool {
     matches!(role, UserRole::Staff | UserRole::Admin)
 }
 
-/// The derived database flag covers protection AND lifecycle state.
+/// The effective derived database flag covers protection, lifecycle and visibility.
 pub(super) fn can_edit_restricted(role: UserRole, write_restricted: i64) -> bool {
     write_restricted == 0 || can_edit_protected(role)
 }

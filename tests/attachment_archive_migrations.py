@@ -100,6 +100,9 @@ def main():
         assert not list(db.execute(refs,(2,3)))
         assert list(db.execute(usage,(3,))) == [(7,1,"Hardware/Video")]
         print("PASS: actual Rust inventory SQL matches ID and name, resolves renames, includes inactive identities and rejects stale cache")
+        # Current Rust permission SQL requires the latest schema. Historical
+        # migration assertions above intentionally ran at their original boundary.
+        apply(db, [p for p in MIGRATIONS if p.name > NAME])
         preview = query("src/routes/media.rs","SELECT a.file_name,t.storage_key,t.media_type,t.size_bytes")
         db.execute("INSERT INTO users(id,nickname,email,role) VALUES(2,'staff','staff@example.invalid','staff')")
         assert list(db.execute(preview,(1,5))) == []

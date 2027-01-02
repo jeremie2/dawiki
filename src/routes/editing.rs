@@ -34,7 +34,7 @@ pub async fn show_edit_form(
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let mut tx = state.database.begin().await?;
     let row = sqlx::query_as::<_, (i64, String, String, i64, i64)>(
-        "SELECT p.id, p.title, p.markdown, p.write_restricted,
+        "SELECT p.id, p.title, p.markdown, p.effective_write_restricted,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p WHERE p.path = ?",
     )

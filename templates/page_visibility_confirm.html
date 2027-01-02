@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{% if is_hidden %}Mostra contenuto{% else %}Nascondi contenuto{% endif %} - DaWiki{% endblock title %}
+{% block page_title %}{% if is_hidden %}Mostra contenuto{% else %}Nascondi contenuto{% endif %}: {{ title }}{% endblock page_title %}
+{% block breadcrumb %}
+    {% for item in breadcrumb %}<a href="{{ item.href }}">{{ item.label }}</a>{% if not loop.last %}/{% endif %}{% endfor %}
+{% endblock breadcrumb %}
+{% block content %}
+<section class="revision-notice restore-panel">
+    <p><strong>Collaudo Step 1:</strong> la restrizione di lettura non è ancora implementata. Non utilizzare per contenuti riservati.</p>
+    {% if is_hidden %}
+        <p>Il contenuto verrà contrassegnato come pubblico. La protezione in scrittura e lo stato della pagina rimarranno invariati.</p>
+    {% else %}
+        <p>Il contenuto verrà contrassegnato come riservato. Solo staff e amministratori autorizzati potranno modificare la pagina; eventuali blocchi di modifica non più autorizzati verranno liberati.</p>
+    {% endif %}
+    <p>Il percorso e il titolo della pagina, gli allegati attivi e le sottopagine rimangono pubblici.</p>
+    {% if page_trashed_at %}
+        <p>La pagina si trova nel cestino: i relativi permessi rimarranno in vigore fino al ripristino.</p>
+    {% endif %}
+    <form method="post" action="{{ visibility_url }}">
+        <input type="hidden" name="page_id" value="{{ page_id }}">
+        <input type="hidden" name="expected_version" value="{{ expected_version }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="hidden" value="{% if is_hidden %}0{% else %}1{% endif %}">
+        <label for="visibility-reason">Motivazione per il registro (facoltativa)</label>
+        <input id="visibility-reason" name="reason" maxlength="250">
+        <div class="restore-actions">
+            <a href="{{ page_url }}">Annulla</a>
+            <button type="submit" class="diff-submit">{% if is_hidden %}Conferma visibilità{% else %}Conferma contenuto nascosto{% endif %}</button>
+        </div>
+    </form>
+</section>
+{% endblock content %}
