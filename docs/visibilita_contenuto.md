@@ -1,7 +1,8 @@
-# Visibilità del contenuto — Step 1 e Step 2
+# Visibilità del contenuto — implementazione e collaudo
 
-**Stato: scrittura e lettura implementate; da collaudare con il binario
-Rust prima del merge.** Non è un sistema di ACL per gruppi né un sistema
+**Stato: scrittura e lettura implementate; collaudo mirato Step 2
+confermato sul branch. Da completare il collaudo trasversale Step 3
+prima del merge.** Non è un sistema di ACL per gruppi né un sistema
 di riservatezza completa.
 
 ## Semantica
@@ -133,7 +134,17 @@ aggiornano prima lo schema al livello corrente.
 
 ## Step 3 — Collaudo trasversale prima del merge
 
-Eseguire tutti i test HTTP sul nuovo binario, con il server normale fermo:
+Il test `tests/page_visibility_integration_http.py` percorre le otto
+combinazioni dei tre flag con le vere azioni HTTP, controllando lettura,
+editor, revisioni, versioni dei flag, permessi di gestione e media condivisi.
+Verifica inoltre il rifiuto delle conferme di un utente fidato rimaste aperte
+prima del nascondimento, il ripristino di revisione e media da parte dello
+staff, la rinomina con redirect, l'eliminazione e la ricreazione del vecchio
+percorso senza ereditare identità o visibilità. Non richiede modifiche al DB
+di sviluppo: come gli altri test HTTP usa un DB e uno storage temporanei.
+
+Eseguire tutti i test HTTP sul nuovo binario, con il server normale fermo
+(la suite include automaticamente il nuovo test):
 
 ```bash
 (
@@ -145,8 +156,22 @@ Eseguire tutti i test HTTP sul nuovo binario, con il server normale fermo:
 )
 ```
 
-Verificare manualmente menu, placeholder e casi protezione + visibilità,
-cestino, allegati condivisi, home e redirect nei due temi, con sessione
-staff/admin e da lettore non autenticato. Controllare che la migrazione
-sia già applicata sul DB separato del branch; lo Step 2 non aggiunge
-altre migrazioni né dipendenze.
+Prima del merge, verificare manualmente su una pagina di prova nel DB
+separato del branch (con almeno due revisioni e un allegato):
+
+- Da staff/admin, nascondere la pagina dal menu «Altre azioni»; controllare
+  l'indicatore e poter leggere il testo, lo storico e le vecchie revisioni.
+- Da utente standard e da visitatore, anche in una finestra privata, vedere
+  il titolo e il placeholder; il sorgente, le revisioni e il diff non devono
+  essere leggibili. Verificare che un allegato attivo e una sottopagina
+  indipendente restino raggiungibili.
+- Provare a mostrare il contenuto di una pagina anche protetta: l'utente
+  standard torna a leggere, ma non può modificare. Rimuovere la protezione
+  e confermare la normale modifica. Ripristinare gli stati di partenza.
+- Controllare menu e placeholder nei due temi, anche su mobile. Verificare
+  home/redirect se presenti, evitando di modificare la home di un wiki in uso.
+- Verificare l'integrità SQLite e l'albero Git. Accertarsi che `.env`, DB e
+  storage degli allegati di collaudo non siano inclusi nel commit.
+
+Lo Step 3 aggiunge solo test e documentazione, senza nuove migrazioni o
+modifiche al codice di produzione.
