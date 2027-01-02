@@ -352,6 +352,11 @@ async fn user_detail_inner(
     }
     // Same read snapshot for the account summary and revision list.
     let mut tx = state.database.begin().await?;
+    // Re-check the exact admin session inside the snapshot that contains
+    // potentially hidden revision comments / administrative reasons.
+    if !admin_live_session(&mut tx, headers, user.id).await? {
+        return Ok((StatusCode::FORBIDDEN, "Operazione riservata agli amministratori.").into_response());
+    }
     let account = sqlx::query_as::<_, AccountDetail>(ACCOUNT_SQL)
         .bind(id).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("Utente non trovato.".into()))?;
@@ -1079,6 +1084,11 @@ async fn role_log_inner(
         return Err(AppError::BadRequest("Pagina del registro non valida.".into()));
     }
     let mut tx = state.database.begin().await?;
+    // Re-check the exact admin session inside the snapshot that contains
+    // potentially hidden revision comments / administrative reasons.
+    if !admin_live_session(&mut tx, headers, user.id).await? {
+        return Ok((StatusCode::FORBIDDEN, "Operazione riservata agli amministratori.").into_response());
+    }
     let total: i64 = sqlx::query_scalar(LOG_COUNT_SQL).fetch_one(&mut *tx).await?;
     let offset = i64::from(form.page - 1) * PAGE_SIZE;
     if form.page > 1 && offset >= total {

@@ -1,17 +1,16 @@
-# Visibilità del contenuto — Step 1
+# Visibilità del contenuto — Step 1 e Step 2
 
-**Stato: fondazione backend, solo collaudo locale.** Il flag limita già la
-scrittura, ma la lettura del testo, del sorgente, delle revisioni, dei diff e
-la ricerca **non sono ancora protette**. Non distribuire questa versione né
-usarla per materiale riservato. Lo Step 2 completerà le vie di lettura e
-abiliterà le azioni nel menu.
+**Stato: scrittura e lettura implementate; da collaudare con il binario
+Rust prima del merge.** Non è un sistema di ACL per gruppi né un sistema
+di riservatezza completa.
 
 ## Semantica
 
 - Visibilità per singola pagina, separata da protezione e cestinazione.
   Le sottopagine non ereditano lo stato.
-- Staff e amministratori possono cambiare lo stato se autorizzati a
-  contribuire secondo antispam, sessione e manutenzione. Gli utenti fidati
+- Staff e amministratori possono leggere il contenuto nascosto con una
+  sessione valida. Possono cambiarne lo stato se autorizzati a contribuire
+  secondo antispam e manutenzione. Gli utenti fidati
   continuano a essere utenti standard in termini di ruolo.
 - Lo stato nascosto preclude le modifiche della pagina agli utenti standard,
   anche mediante ripristino di revisione o vecchio editor.
@@ -44,10 +43,10 @@ ripristino revisioni, gestione allegati e anteprime del cestino collegate
 all'owner) usano il flag effettivo. Il percorso pubblico degli allegati
 attivi non lo usa.
 
-GET/POST `/~visibilita/{*path}` sono raggiungibili direttamente per il
-collaudo locale, ma non dal menu Azioni. Il modulo contiene un avviso
-esplicito che la lettura non è ancora protetta. Il token CSRF è separato
-da quello della protezione e vincolato a sessione, ID e versione attesa.
+GET/POST `/~visibilita/{*path}` sono raggiungibili sia direttamente sia
+dal menu Azioni → Altre azioni (pagina e storico) con «Nascondi contenuto»
+o «Mostra contenuto». Il token CSRF è separato da quello della protezione
+e vincolato a sessione, ID e versione attesa.
 Il POST controlla nuovamente sessione esatta, ruolo, policy scrivente
 e identità della pagina sotto `BEGIN IMMEDIATE`. Le conferme obsolete
 sono respinte (409), anche in caso A → B → A.
@@ -58,6 +57,53 @@ Modifica del flag, versione, revoca e audit hanno un'unica transazione.
 Se l'audit fallisce, tutto viene annullato. Mostrare nuovamente il contenuto
 non ricrea lock. Non gestire il flag via SQL in uso ordinario: l'UPDATE
 diretto incrementerebbe la versione, ma non eseguirebbe audit e revoca.
+
+## Lettura e proiezioni pubbliche
+
+La sessione esatta e il ruolo vengono risolti nello stesso snapshot
+SQLite dal quale si leggono visibilità, contenuto o proiezioni.
+`can_read_hidden` è distinto da `can_contribute`: staff e admin
+continuano a leggere durante la modalità antispam, se il loro account
+e la loro sessione sono validi; la manutenzione resta la barriera globale.
+
+| Risorsa | Lettore senza accesso al contenuto |
+|---|---|
+| Pagina corrente, anche home e redirect | HTTP 200, titolo/percorso/categorie e «Contenuto temporaneamente riservato» |
+| Sorgente, revisioni numerate e diff | HTTP 403, nessun materiale storico |
+| Storico e modifiche recenti | Data, autore, numero e tipo dell'evento, senza commenti né link ai testi riservati |
+| Ricerca | Titolo, percorso, categorie, filtri editoriali e sottopagine pubblici; nessun match full-text dovuto al Markdown nascosto |
+| Pagina cestinata e lista del cestino | Stato/data/autore pubblici, motivazione riservata finché il contenuto è nascosto |
+| Editor e suggerimenti di commenti | ACL di scrittura effettiva; suggerimenti solo da revisioni di pagine attualmente leggibili |
+| Allegati | File attivi, URL e relazioni di utilizzo dei file attivi pubblici; riferimenti mancanti/inattivi ricavati dal testo nascosto non mostrati |
+
+Le categorie correnti sono caricate separatamente per il placeholder:
+non viene letto o mostrato il box con i dettagli guida/forum della pagina
+riservata. I filtri per versione Ubuntu e categoria mantengono il significato
+editoriale precedente; un filtro senza testo non è una ricerca di contenuti.
+
+La pagina corrente esegue un lookup leggero dell'identità/ACL prima di
+leggere la rappresentazione autorizzata per ID. Le query di contenuto
+corrente, sorgente, revisione e diff hanno anche una condizione SQL sulla
+visibilità. L'HTML e il TOC pregenerati rimangono nel database e sono usati
+normalmente per le pagine leggibili: non si modifica la cache nascondendo o
+mostrando la pagina. La verifica preliminare per il riuso della cache
+durante il salvataggio confronta il Markdown solo per sessioni con
+permessi sufficienti. Anche le motivazioni e i commenti pubblici sono
+redatti lato query, non soltanto lato template.
+
+Le viste di conferma e il registro amministrativo verificano la sessione
+nello snapshot pertinente prima di leggere ragioni o altre informazioni.
+Le risposte HTML dinamiche usano `Cache-Control: no-store`, incluse le
+pagine oggi pubbliche che potrebbero diventare nascoste in seguito.
+Questo non cambia la cache di rendering SQLite né le risorse statiche.
+
+**Limiti deliberati:** la visibilità è lo stato corrente della pagina
+e si applica a tutte le sue revisioni. Ripubblicandola ritornano leggibili
+anche i vecchi testi e commenti. Il titolo/percorso corrente, il catalogo,
+le immagini attive e la loro provenienza/utilizzo restano pubblici.
+Non si possono ritirare copie già distribuite o richieste già autorizzate
+in uno snapshot precedente al cambio di stato. Non adatto a materiale
+che richieda una confidenzialità forte.
 
 ## Verifica
 
@@ -71,6 +117,10 @@ cargo clippy --locked --all-targets
 cargo build --locked
 python3 tests/page_visibility_sql.py
 python3 tests/page_visibility_http.py
+python3 tests/page_visibility_read_sql.py
+python3 tests/page_visibility_read_http.py
+python3 tests/search_sql.py
+python3 tests/search_http.py
 python3 tests/page_protection_sql.py
 python3 tests/page_protection_http.py
 sqlite3 -ifexists wiki-content-visibility.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
@@ -81,25 +131,22 @@ la porta 3000 libera. I test delle migrazioni pregresse mantengono le
 verifiche al loro limite storico; quando eseguono SQL Rust attuale,
 aggiornano prima lo schema al livello corrente.
 
-## Step 2 (non implementato qui)
+## Step 3 — Collaudo trasversale prima del merge
 
-- Azioni «Nascondi contenuto» e «Mostra contenuto» nel menu con la
-  conferma definitiva; sostituire l'avviso provvisorio del modulo.
-- Placeholder con titolo/breadcrumb e messaggio «Contenuto temporaneamente
-  riservato» per visitatori e utenti standard, lasciando ricerca per
-  titolo, categorie e sottopagine accessibili.
-- Autorizzazione di lettura lato backend, valutata nello stesso snapshot
-  del dato letto; nessun Markdown/HTML/TOC nascosto passato a Tera per
-  utenti non autorizzati. Staff e admin leggono anche quando la modalità
-  antispam impedisce loro di contribuire; la manutenzione resta globale.
-- Sorgente, revisioni, diff e full-text: impedire esposizione del testo
-  nascosto, incluse cache e snippet; evitare informazioni di revisioni
-  nei commenti dello storico, modifiche recenti e ogni altro elenco
-  pubblico. Controllare cause di cestinazione, link a revisioni, commenti
-  suggeriti nell'editor e altre proiezioni testuali.
-- Conservare l'accesso pubblico agli allegati attivi e ai riferimenti
-  condivisi; non interpretare lo stato nascosto come una riservatezza
-  completa. Verificare anche la resa delle informazioni di protezione
-  quando la pagina è contemporaneamente nascosta.
-- Collaudo HTTP completo con marcatori testuali distinti (contenuto,
-  sorgente, revisioni, commenti, metadati), sessioni e ruoli diversi.
+Eseguire tutti i test HTTP sul nuovo binario, con il server normale fermo:
+
+```bash
+(
+    set -e
+    for test in tests/*_http.py; do
+        echo "=== $test ==="
+        python3 "$test"
+    done
+)
+```
+
+Verificare manualmente menu, placeholder e casi protezione + visibilità,
+cestino, allegati condivisi, home e redirect nei due temi, con sessione
+staff/admin e da lettore non autenticato. Controllare che la migrazione
+sia già applicata sul DB separato del branch; lo Step 2 non aggiunge
+altre migrazioni né dipendenze.

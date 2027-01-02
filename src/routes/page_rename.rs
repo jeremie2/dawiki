@@ -11,7 +11,7 @@ use sqlx::SqliteConnection;
 use crate::{app_state::AppState, edit_locks, error::AppError,
     page_path::{encoded_page_url, normalize_page_path, normalize_writable_page_path, page_title_from_path}, revision_store};
 use super::{
-    auth::{contribution_session, current_user, rename_form_token},
+    auth::{contribution_session, current_user, current_user_on, rename_form_token},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult, HOME_PAGE_PATH},
     redirects::{self, no_store, forbidden},
 };
@@ -57,14 +57,14 @@ fn renamed_title(title: &str, old_path: &str, new_path: &str) -> String {
 pub async fn show(
     State(state): State<Arc<AppState>>, Path(raw_path): Path<String>, headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
     if !user.can_contribute || !can_edit_protected(user.role) { return Ok(forbidden()); }
     let path = normalize_page_path(&raw_path).map_err(|error| AppError::BadRequest(error.to_string()))?;
     validate_source(&path)?;
 
-    let mut tx = state.database.begin().await?;
     let page = lookup(&mut tx, &path).await?;
     if let Some(lock) = edit_locks::active_lock(&mut tx, page.id).await? {
         return Ok(locked(&lock.nickname));

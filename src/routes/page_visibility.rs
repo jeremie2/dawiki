@@ -12,7 +12,7 @@ use sqlx::SqliteConnection;
 use crate::{app_state::AppState, error::AppError, page_path::{encoded_page_url, normalize_page_path}};
 use super::{
     admin::normalize_reason,
-    auth::{contribution_session, current_user, visibility_form_token},
+    auth::{contribution_session, current_user, current_user_on, visibility_form_token},
     pages::{can_edit_protected, insert_navigation_context, page_view_context, render_template, AppResult},
     redirects::{no_store, staff_allowed},
 };
@@ -61,17 +61,16 @@ pub async fn show(
 }
 
 async fn show_inner(state: &AppState, raw_path: &str, headers: &HeaderMap) -> AppResult {
-    let Some(user) = current_user(state, headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
     if !user.can_contribute || !can_edit_protected(user.role) {
         return Ok(forbidden());
     }
     let path = normalize_page_path(raw_path).map_err(|e| AppError::BadRequest(e.to_string()))?;
-    let page = {
-        let mut connection = state.database.acquire().await?;
-        lookup(&mut connection, &path).await?
-    };
+    let page = lookup(&mut tx, &path).await?;
+    tx.commit().await?;
     let csrf = visibility_form_token(headers, page.id, page.visibility_version)
         .ok_or_else(|| AppError::BadRequest("Sessione non valida.".into()))?;
     let mut context = page_view_context(&path, &page.title, "", "");

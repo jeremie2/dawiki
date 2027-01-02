@@ -86,6 +86,9 @@
                         {% if is_protected %}
                             <span class="protected-label">Pagina protetta</span>
                         {% endif %}
+                        {% if is_hidden %}
+                            <span class="protected-label">Contenuto nascosto</span>
+                        {% endif %}
                         {% if mode is defined %}
                             {% if mode == "edit" %}
                                 <a href="/{{ path }}">Visualizza pagina</a>
@@ -102,12 +105,12 @@
                         {% if show_attachments %}
                             <a href="{{ page_url }}">Visualizza pagina</a>
                         {% endif %}
-                        {% if page_actions_visible %}
+                        {% if page_actions_visible and not content_restricted %}
                             <a href="{{ source_url }}" target="_blank" rel="noopener">Mostra sorgente</a>
                         {% endif %}
                         {% if can_edit_page %}
                             <a href="{{ edit_url }}">Modifica</a>
-                        {% elif not authenticated and not page_trashed_at and not show_page_trash and not show_revision and not show_diff and not show_recent_changes and not show_category_service and not show_search %}
+                        {% elif not authenticated and not content_restricted and not page_trashed_at and not show_page_trash and not show_revision and not show_diff and not show_recent_changes and not show_category_service and not show_search %}
                             <a href="/~login">Accedi per modificare</a>
                         {% endif %}
                         {% if not show_attachments and attachments_url is defined %}
@@ -141,6 +144,7 @@
                             <summary>Altre azioni</summary>
                             <div class="page-actions-extra-links">
                                 {% if can_manage_lifecycle %}
+                                    {% if visibility_url %}<a href="{{ visibility_url }}">{% if is_hidden %}Mostra contenuto{% else %}Nascondi contenuto{% endif %}</a>{% endif %}
                                     {% if protection_url %}<a href="{{ protection_url }}">{% if is_protected %}Sblocca pagina{% else %}Proteggi pagina{% endif %}</a>{% endif %}
                                     {% if rename_url %}<a href="{{ rename_url }}">Rinomina pagina</a>{% endif %}
                                     <a href="{{ lifecycle_url }}">{% if page_trashed_at %}Ripristina pagina dal cestino{% else %}Cestina pagina{% endif %}</a>

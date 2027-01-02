@@ -15,6 +15,9 @@
 {% endblock head %}
 
 {% block content %}
+{% if content_restricted %}
+    <p>Il contenuto della pagina è riservato; gli allegati attivi rimangono consultabili.</p>
+{% endif %}
 <article class="wiki-content attachments-page">
     <p><a href="{{ page_url }}">Torna alla pagina</a></p>
 

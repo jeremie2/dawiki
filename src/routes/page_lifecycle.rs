@@ -13,8 +13,8 @@ use tera::Context;
 
 use crate::{app_state::AppState, edit_locks, error::AppError, page_path::normalize_page_path, revision_store};
 use super::{
-    auth::{contribution_session, current_user, lifecycle_form_token},
-    pages::{can_edit_protected, insert_navigation_context, normalize_revision_comment, page_view_context, render_template, AppResult},
+    auth::{contribution_session, current_user, current_user_on, lifecycle_form_token},
+    pages::{can_edit_protected, can_read_hidden, insert_navigation_context, normalize_revision_comment, page_view_context, render_template, AppResult},
 };
 
 #[derive(sqlx::FromRow)]
@@ -47,19 +47,24 @@ struct TrashedPage {
 #[derive(Deserialize)]
 pub struct TrashQuery { deleted: Option<u8> }
 
+const TRASH_LIST_SQL: &str = "
+    SELECT p.path, p.trashed_at, u.nickname AS author,
+           CASE WHEN p.is_hidden=0 OR ?1 THEN p.trash_reason END AS trash_reason
+    FROM pages p LEFT JOIN users u ON u.id = p.trashed_by
+    WHERE p.trashed_at IS NOT NULL
+    ORDER BY p.trashed_at DESC, p.id DESC";
+
 /// Public list, newest first. No mutation or bulk actions.
 pub async fn list(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<TrashQuery>,
 ) -> AppResult {
-    let pages = sqlx::query_as::<_, TrashedPage>(
-        "SELECT p.path, p.trashed_at, u.nickname AS author, p.trash_reason
-         FROM pages p LEFT JOIN users u ON u.id = p.trashed_by
-         WHERE p.trashed_at IS NOT NULL
-         ORDER BY p.trashed_at DESC, p.id DESC",
-    ).fetch_all(&state.database).await?;
-    let user = current_user(&state, &headers).await?;
+    let mut tx = state.database.begin().await?;
+    let user = current_user_on(&mut tx, &headers).await?;
+    let pages = sqlx::query_as::<_, TrashedPage>(TRASH_LIST_SQL)
+        .bind(can_read_hidden(user.as_ref())).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     let mut context = Context::new();
     insert_navigation_context(&mut context, user.as_ref());
     context.insert("trashed_pages", &pages);
@@ -93,14 +98,14 @@ pub async fn show(
     Path(raw_path): Path<String>,
     headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
     if !user.can_contribute || !can_edit_protected(user.role) {
         return Ok(forbidden());
     }
     let path = normalize_page_path(&raw_path).map_err(|e| AppError::BadRequest(e.to_string()))?;
-    let mut tx = state.database.begin().await?;
     let page = lookup(&mut tx, &path).await?;
     if let Some(lock) = edit_locks::active_lock(&mut tx, page.id).await? {
         return Ok(locked(&lock.nickname));

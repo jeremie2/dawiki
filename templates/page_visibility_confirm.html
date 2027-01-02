@@ -6,13 +6,12 @@
 {% endblock breadcrumb %}
 {% block content %}
 <section class="revision-notice restore-panel">
-    <p><strong>Collaudo Step 1:</strong> la restrizione di lettura non è ancora implementata. Non utilizzare per contenuti riservati.</p>
     {% if is_hidden %}
-        <p>Il contenuto verrà contrassegnato come pubblico. La protezione in scrittura e lo stato della pagina rimarranno invariati.</p>
+        <p>Il contenuto tornerà leggibile a tutti. La protezione in scrittura e lo stato della pagina rimarranno invariati.</p>
     {% else %}
-        <p>Il contenuto verrà contrassegnato come riservato. Solo staff e amministratori autorizzati potranno modificare la pagina; eventuali blocchi di modifica non più autorizzati verranno liberati.</p>
+        <p>Solo staff e amministratori potranno leggere il contenuto, il sorgente e le revisioni. Le modifiche resteranno soggette ai permessi vigenti; eventuali blocchi di modifica non più autorizzati verranno liberati.</p>
     {% endif %}
-    <p>Il percorso e il titolo della pagina, gli allegati attivi e le sottopagine rimangono pubblici.</p>
+    <p>Il percorso, il titolo, le categorie e gli allegati attivi rimangono pubblici. La visibilità delle sottopagine non cambia.</p>
     {% if page_trashed_at %}
         <p>La pagina si trova nel cestino: i relativi permessi rimarranno in vigore fino al ripristino.</p>
     {% endif %}

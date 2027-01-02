@@ -13,9 +13,9 @@ use crate::{app_state::AppState, edit_locks, error::AppError, page_path::{normal
     page_metadata::{self, EditorMetadata, MetadataInput}, revision_store};
 use crate::render_cache::{PreparedRender, RENDER_VERSION};
 use super::{
-    auth::{contribution_forbidden, contribution_session, current_user, edit_form_token, session_actor},
+    auth::{contribution_forbidden, contribution_session, current_user, current_user_on, edit_form_token, session_actor, session_token, token_hash},
     pages::{
-        can_edit_restricted, insert_navigation_context,
+        can_edit_restricted, can_edit_protected, insert_navigation_context,
         normalize_custom_title, normalize_revision_comment, page_editor_context, render_template,
         AppResult, SavePageResponse,
     },
@@ -27,21 +27,21 @@ pub async fn show_edit_form(
     Path(raw_path): Path<String>,
     headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(Redirect::to("/~login").into_response());
     };
     let path = normalize_page_path(&raw_path)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
-    let mut tx = state.database.begin().await?;
-    let row = sqlx::query_as::<_, (i64, String, String, i64, i64)>(
-        "SELECT p.id, p.title, p.markdown, p.effective_write_restricted,
+    let row = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        "SELECT p.id, p.title, p.effective_write_restricted,
                 (SELECT MAX(revision_number) FROM page_revisions WHERE page_id = p.id)
          FROM pages p WHERE p.path = ?",
     )
     .bind(&path)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((page_id, title, markdown, protection, base_revision)) = row else {
+    let Some((page_id, title, protection, base_revision)) = row else {
         return Err(AppError::NotFound(format!("La pagina /{path} non esiste.")));
     };
     if !user.can_contribute { return Ok(contribution_forbidden()); }
@@ -50,6 +50,8 @@ pub async fn show_edit_form(
     }
 
     // Read title, text, base revision and metadata in one consistent snapshot.
+    let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE id=? AND (effective_write_restricted=0 OR ?)")
+        .bind(page_id).bind(can_edit_protected(user.role)).fetch_one(&mut *tx).await?;
     let metadata = page_metadata::load_current(&mut tx, page_id).await?;
     let editor_metadata = EditorMetadata::load(&mut tx, &metadata).await?;
     let recent_comments = revision_store::recent_comments(&mut tx, user.id).await?;
@@ -215,6 +217,19 @@ pub struct EditPagePayload {
     csrf: String,
 }
 
+// A stale/unauthorized editor must not even compare guessed text with hidden
+// Markdown in this advisory cache check. Evaluate the live permission first;
+// SQLite CASE evaluates only the selected branch. The write guard below
+// remains authoritative.
+const REUSE_CACHE_SQL: &str = "
+    SELECT EXISTS(SELECT 1 FROM pages p WHERE p.id=?1
+      AND CASE WHEN EXISTS(
+          SELECT 1 FROM user_sessions s JOIN user_moderation_policy u ON u.user_id=s.user_id
+          WHERE s.user_id=?4 AND s.token_hash=?5 AND s.expires_at>CURRENT_TIMESTAMP
+            AND u.can_contribute=1 AND (p.effective_write_restricted=0 OR u.role IN ('staff','admin'))
+      ) THEN (p.markdown=?2 AND p.render_version=?3 AND p.html IS NOT NULL AND p.toc_html IS NOT NULL)
+        ELSE 0 END)";
+
 /// A successful save consumes its lease, even when the text is unchanged.
 pub async fn update_page(
     State(state): State<Arc<AppState>>,
@@ -239,10 +254,9 @@ pub async fn update_page(
         .transpose()?;
     // Avoid rendering edits to metadata alone when the complete cache is current.
     // The preflight is advisory: update_snapshot rechecks under the write guard.
-    let reuse_cache: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pages WHERE id = ? AND markdown = ?
-          AND render_version = ? AND html IS NOT NULL AND toc_html IS NOT NULL)",
-    ).bind(payload.page_id).bind(&payload.markdown).bind(RENDER_VERSION)
+    let reuse_cache: bool = sqlx::query_scalar(REUSE_CACHE_SQL)
+        .bind(payload.page_id).bind(&payload.markdown).bind(RENDER_VERSION)
+        .bind(user.id).bind(session_token(&headers).map(token_hash))
         .fetch_one(&state.database).await?;
     let prepared = if reuse_cache { None } else { Some(PreparedRender::new(&payload.markdown)?) };
     let mut tx = state.database.begin_with("BEGIN IMMEDIATE").await?;

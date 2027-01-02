@@ -1061,3 +1061,54 @@ async fn category_catalog_public_views_and_privileged_mutations() {
     assert!(matches!(categories::view(State(state.clone()), Path("Unità video".into()),
         HeaderMap::new()).await, Err(AppError::NotFound(_))));
 }
+
+#[tokio::test]
+async fn hidden_content_never_reaches_public_page_or_history_templates() {
+    let state = fixture().await;
+    assert!(create(&state, "Prova", Some(metadata(&["24.04"], "https://forum.ubuntu-it.org/viewtopic.php?t=620826")))
+        .await.unwrap().status().is_success());
+    let token = lease(&state, 1, 1, 1).await;
+    assert!(save(&state, 1, 1, 1, &token, "HiddenMarkdownMarker", None).await.unwrap().status().is_success());
+    sqlx::query("UPDATE pages SET is_hidden=1,html='<p>HiddenHtmlMarker</p>',
+        toc_html='<p>HiddenTocMarker</p>',render_version=? WHERE id=1")
+        .bind(crate::render_cache::RENDER_VERSION).execute(&state.database).await.unwrap();
+    let before = cached_render(&state, 1).await;
+    for session in [HeaderMap::new(), headers(1)] {
+        let response = pages::view_page(State(state.clone()), Path("Prova".into()), session.clone()).await.unwrap();
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = html(response).await;
+        assert!(body.contains("Contenuto temporaneamente riservato"));
+        for marker in ["HiddenMarkdownMarker","HiddenHtmlMarker","HiddenTocMarker","620826"] {
+            assert!(!body.contains(marker));
+        }
+        let history = html(pages::view_history(State(state.clone()), Path("Prova".into()), session.clone())
+            .await.unwrap()).await;
+        assert!(history.contains("Contenuto temporaneamente riservato"));
+        assert!(!history.contains("Prima revisione"));
+        assert!(!history.contains("Confronta revisioni"));
+        let source = pages::view_source(State(state.clone()), Path("Prova".into()), session.clone()).await.unwrap();
+        assert_eq!(source.status(), StatusCode::FORBIDDEN);
+        assert_eq!(source.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(pages::view_revision(State(state.clone()), Path((1, "Prova".into())), session.clone())
+            .await.unwrap().status(), StatusCode::FORBIDDEN);
+        let diff = serde_json::from_value(json!({"old":1,"new":2})).unwrap();
+        assert_eq!(pages::view_diff(State(state.clone()), Path("Prova".into()), Query(diff), session)
+            .await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    let staff_or_admin = html(pages::view_page(State(state.clone()), Path("Prova".into()), headers(2)).await.unwrap()).await;
+    assert!(staff_or_admin.contains("HiddenHtmlMarker") && staff_or_admin.contains("HiddenTocMarker"));
+    assert!(staff_or_admin.contains("Mostra contenuto"));
+    assert_eq!(cached_render(&state, 1).await, before);
+    sqlx::query("UPDATE pages SET html=NULL,toc_html=NULL,render_version=NULL WHERE id=1")
+        .execute(&state.database).await.unwrap();
+    let public = html(pages::view_page(State(state.clone()), Path("Prova".into()), HeaderMap::new()).await.unwrap()).await;
+    assert!(!public.contains("HiddenMarkdownMarker"));
+    sqlx::query("UPDATE users SET role='staff' WHERE id=2").execute(&state.database).await.unwrap();
+    sqlx::query("UPDATE wiki_moderation_settings SET emergency_level=3").execute(&state.database).await.unwrap();
+    let staff = html(pages::view_page(State(state.clone()), Path("Prova".into()), headers(2)).await.unwrap()).await;
+    assert!(staff.contains("HiddenMarkdownMarker"));
+    assert!(!staff.contains("Mostra contenuto</a>"));
+    assert_eq!(editing::show_edit_form(State(state.clone()), Path("Prova".into()), headers(2))
+        .await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(cached_render(&state, 1).await, (None, None, None));
+}

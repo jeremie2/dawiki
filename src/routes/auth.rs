@@ -324,25 +324,37 @@ pub fn attachment_confirmation_scope(headers: &HeaderMap, page_id: i64) -> Optio
     session_token(headers).map(|token| token_hash(&format!("attachment-confirmation:{page_id}:{token}")))
 }
 
-/// Resolves the session cookie into an identity and its current role.
-///
-/// Returns `Ok(None)` when no valid session exists.
-pub async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<CurrentUser>, AppError> {
+const CURRENT_USER_SQL: &str = "
+    SELECT u.id, u.nickname, u.role, p.can_contribute FROM users u
+    JOIN user_sessions s ON s.user_id = u.id
+    JOIN user_moderation_policy p ON p.user_id=u.id
+    WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP AND p.can_login=1";
+
+/// Resolve the exact session on the caller's connection. For protected reads,
+/// establish the same SQLite snapshot as the page/metadata queries.
+pub(super) async fn current_user_on(
+    connection: &mut sqlx::SqliteConnection, headers: &HeaderMap,
+) -> Result<Option<CurrentUser>, AppError> {
     let Some(token) = session_token(headers) else {
         return Ok(None);
     };
-    let user = sqlx::query_as::<_, (i64, String, String, bool)>(
-        "SELECT u.id, u.nickname, u.role, p.can_contribute FROM users u
-         JOIN user_sessions s ON s.user_id = u.id
-         JOIN user_moderation_policy p ON p.user_id=u.id
-         WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP AND p.can_login=1",
-    )
-    .bind(token_hash(token))
-    .fetch_optional(&state.database)
-    .await?;
+    let user = sqlx::query_as::<_, (i64, String, String, bool)>(CURRENT_USER_SQL)
+        .bind(token_hash(token))
+        .fetch_optional(connection)
+        .await?;
     user.map(|(id, nickname, role, can_contribute)| {
         Ok(CurrentUser { id, nickname, role: UserRole::from_db(&role)?, can_contribute })
     }).transpose()
+}
+
+/// Resolves the session cookie into an identity and its current role.
+/// Returns `Ok(None)` when no valid session exists.
+pub async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<CurrentUser>, AppError> {
+    if session_token(headers).is_none() {
+        return Ok(None);
+    }
+    let mut connection = state.database.acquire().await?;
+    current_user_on(&mut connection, headers).await
 }
 
 /// Renders the login form with navigation appropriate to the visitor.

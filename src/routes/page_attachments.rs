@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::{
-    auth::{attachment_confirmation_scope, attachment_form_token, archive_form_token, archive_scope, current_user, session_actor, CurrentUser},
-    pages::{can_edit_protected, can_edit_restricted, insert_navigation_context, page_view_context, render_template, AppResult},
+    auth::{attachment_confirmation_scope, attachment_form_token, archive_form_token, archive_scope, current_user, current_user_on, session_actor, CurrentUser},
+    pages::{can_edit_protected, can_edit_restricted, can_read_hidden, insert_navigation_context, page_view_context, render_template, AppResult},
 };
 
 // Bound the number of bodies buffered by this route, separately from the
@@ -38,6 +38,7 @@ struct OwnerPage {
     id: i64,
     title: String,
     is_protected: i64,
+    is_hidden: bool,
     write_restricted: i64,
     trashed_at: Option<String>,
     trash_reason: Option<String>,
@@ -190,10 +191,24 @@ fn management_url(path: &str) -> String {
     encoded_service_url("~gestione-allegati", path)
 }
 
-async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
-    sqlx::query_as::<_, OwnerPage>("SELECT id,title,is_protected,effective_write_restricted AS write_restricted,trashed_at,trash_reason FROM pages WHERE path=?")
-        .bind(path).fetch_optional(&state.database).await?
+const OWNER_SQL: &str = "
+    SELECT id,title,is_protected,is_hidden,effective_write_restricted AS write_restricted,trashed_at,
+           CASE WHEN is_hidden=0 OR ?2 THEN trash_reason END AS trash_reason
+    FROM pages WHERE path=?1";
+
+async fn owner_on(
+    connection: &mut sqlx::SqliteConnection, path: &str, privileged: bool,
+) -> Result<OwnerPage, AppError> {
+    sqlx::query_as::<_, OwnerPage>(OWNER_SQL)
+        .bind(path).bind(privileged).fetch_optional(connection).await?
         .ok_or_else(|| AppError::NotFound(format!("La pagina /{path} non esiste.")))
+}
+
+async fn owner(state: &AppState, path: &str) -> Result<OwnerPage, AppError> {
+    let mut connection = state.database.acquire().await?;
+    // Mutation callers obtain their own guarded authorization. The private
+    // lifecycle reason isn't needed outside the authorized listing snapshot.
+    owner_on(&mut connection, path, false).await
 }
 
 #[derive(Default)]
@@ -214,25 +229,13 @@ async fn render_list(
     options: ListOptions,
 ) -> AppResult {
     let ListOptions { uploaded, replaced, json_format, problem, replacement, trash_notice } = options;
-    let page = owner(state, path).await?;
-    let user = current_user(state, headers).await?;
-    let mut can_upload = may_upload(&page, user.as_ref());
-    // Files, usage and completeness must describe the same SQLite snapshot.
+    // Session, owner visibility, files and usage share one read snapshot.
     let mut tx = state.database.begin().await?;
-    // In particular, recheck access in the read snapshot before exposing
-    // private trash metadata, in case the owner ACL or role has changed.
-    if can_upload {
-        let actor_id = user.as_ref().expect("upload requires a user").id;
-        match attachment_publication::check_permission(&mut tx, page.id, actor_id).await {
-            Ok(()) => {}
-            Err(PublishError::Forbidden | PublishError::PageNotFound) => can_upload = false,
-            Err(PublishError::Database(error)) => return Err(error.into()),
-            Err(error) => {
-                eprintln!("Errore controllo accesso agli allegati: {error:?}");
-                return Err(AppError::Internal("Impossibile verificare i permessi.".into()));
-            }
-        }
-    }
+    let user = current_user_on(&mut tx, headers).await?;
+    let privileged = can_read_hidden(user.as_ref());
+    let page = owner_on(&mut tx, path, privileged).await?;
+    let restricted = page.is_hidden && !privileged;
+    let can_upload = may_upload(&page, user.as_ref());
     let can_purge = if can_upload && !json_format {
         attachment_trash::staff_allowed(&mut tx,
             user.as_ref().expect("management requires user").id).await?
@@ -253,8 +256,13 @@ async fn render_list(
     let (foreign_items, detached_items, missing_items) = if json_format {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
-        referenced_items(attachments::referenced_attachments(&mut tx, page.id, RENDER_VERSION).await?,
-            page.id, can_manage_archive)
+        let mut rows = attachments::referenced_attachments(&mut tx, page.id, RENDER_VERSION).await?;
+        if restricted {
+            // Active attachments are public even if their owner is hidden.
+            // Missing/inactive reference names may be arbitrary Markdown text.
+            rows.retain(|row| row.active && row.matched_id.is_some() && media_storage::media_type(&row.file_name).is_some());
+        }
+        referenced_items(rows, page.id, can_manage_archive)
     };
     // Only users who may edit the owner see trash metadata/preview IDs.
     // The editor's JSON continues to contain active attachments only.
@@ -320,6 +328,8 @@ async fn render_list(
     context.insert("show_attachments", &true);
     context.insert("page_actions_visible", &true);
     context.insert("is_protected", &(page.is_protected != 0));
+    context.insert("is_hidden", &page.is_hidden);
+    context.insert("content_restricted", &restricted);
     context.insert("page_trashed_at", &page.trashed_at);
     context.insert("page_trash_reason", &page.trash_reason);
     context.insert("can_edit_page", &can_upload);
@@ -396,13 +406,13 @@ pub async fn archive(
     Query(query): Query<AttachmentsQuery>,
     headers: HeaderMap,
 ) -> AppResult {
-    let Some(user) = current_user(&state, &headers).await? else {
+    let mut tx = state.database.begin().await?;
+    let Some(user) = current_user_on(&mut tx, &headers).await? else {
         return Ok(no_store(Redirect::to("/~login").into_response()));
     };
     if !can_edit_protected(user.role) {
         return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
     }
-    let mut tx = state.database.begin().await?;
     if !attachment_trash::staff_allowed(&mut tx, user.id).await? {
         return Ok(no_store((StatusCode::FORBIDDEN, "Archivio riservato a staff e amministratori.").into_response()));
     }
@@ -1106,7 +1116,7 @@ mod tests {
 
     #[test]
     fn protected_page_upload_policy_and_url_encoding() {
-        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0, write_restricted: 0, trashed_at: None, trash_reason: None };
+        let mut page = OwnerPage { id: 1, title: "Test".into(), is_protected: 0, is_hidden: false, write_restricted: 0, trashed_at: None, trash_reason: None };
         let user = CurrentUser { id: 1, nickname: "user".into(), role: UserRole::User, can_contribute: true };
         let staff = CurrentUser { id: 2, nickname: "staff".into(), role: UserRole::Staff, can_contribute: true };
         assert!(!may_upload(&page, None));

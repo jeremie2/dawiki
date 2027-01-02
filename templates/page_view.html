@@ -36,6 +36,9 @@
 {% endblock page_metadata_bar %}
 
 {% block content %}
+    {% if is_hidden and not content_restricted %}
+        <section class="revision-notice"><strong>Contenuto nascosto</strong> ai visitatori e agli utenti standard.</section>
+    {% endif %}
     {% if show_revision %}
         <section class="revision-notice" aria-label="Informazioni sulla revisione">
             {% if revision.revision_number == revision.current_revision %}
@@ -61,7 +64,11 @@
         {% endif %}
 
         <article class="wiki-content">
-            {{ content_html | safe }}
+            {% if content_restricted %}
+                <p>Contenuto temporaneamente riservato</p>
+            {% else %}
+                {{ content_html | safe }}
+            {% endif %}
         </article>
     </div>
 

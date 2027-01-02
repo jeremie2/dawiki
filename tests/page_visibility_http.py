@@ -1,4 +1,4 @@
-"""Step 1 content visibility through real HTTP routes. Build first; stop normal server."""
+"""Content visibility through real HTTP routes. Build first; stop normal server."""
 import hashlib
 import re
 
@@ -58,11 +58,10 @@ def case(db, storage):
         assert PATH not in text(expect(request(PAGE,session=session),200))
     for session in (RAW_STAFF,RAW_ADMIN):
         wiki = text(expect(request(PAGE,session=session),200))
-        # Step 1 is accessible only by direct URL during local testing.
-        assert PATH not in wiki
-        assert PATH not in text(expect(request("/~storico"+PAGE,session=session),200))
+        assert f'href="{PATH}">Nascondi contenuto</a>' in wiki
+        assert f'href="{PATH}">Nascondi contenuto</a>' in text(expect(request("/~storico"+PAGE,session=session),200))
         assert PATH not in text(expect(request("/~ricerca",session=session),200))
-        assert "Collaudo Step 1" in text(expect(request(PATH,session=session),200))
+        assert "Collaudo Step 1" not in text(expect(request(PATH,session=session),200))
     first = dict(form(),reason="Test <b>nota</b>")
     assert first["hidden"] == "1"
     change(first,401,None)
@@ -79,7 +78,7 @@ def case(db, storage):
     change(dict(first,hidden=0),409)
     change(first,409,path=OTHER)
     assert state() == (0,0,0) and not audit()
-    print("PASS: no premature menu, read-only confirmation, staff/admin visibility authorization, scoped CSRF and input validation")
+    print("PASS: restricted menu, read-only confirmation, staff/admin visibility authorization, scoped CSRF and input validation")
 
     # The same action can hide a page with a live ordinary editor, without
     # altering its page content, revision count, child or other leases.
@@ -117,8 +116,7 @@ def case(db, storage):
     assert db.execute("SELECT * FROM user_sessions ORDER BY id").fetchall() == before_sessions
     assert db.execute("SELECT is_hidden FROM pages WHERE path=?",(PAGE[1:]+"/Child",)).fetchone() == (0,)
     change(first,409)
-    # No read-side claim is made in Step 1. Only active attachments
-    # are deliberately required to remain public after Step 2.
+    # Active attachments remain public even when the owner is hidden.
     for session in (None,RAW_USER,RAW_STAFF,RAW_ADMIN):
         assert expect(request(media,session=session),200)[2] == data
         assert media in text(expect(request(LIST,session=session),200))

@@ -6,8 +6,8 @@ from metadata_migrations import apply, assert_integrity, database
 SEARCH = query("src/routes/search.rs", "\n    SELECT p.path, p.title FROM pages p")
 
 
-def paths(db, mode="title", q="", version="", cid=None, limit=51, offset=0):
-    return [p for p, _ in db.execute(SEARCH, (mode, q, version, cid, limit, offset))]
+def paths(db, mode="title", q="", version="", cid=None, limit=51, offset=0, privileged=False):
+    return [p for p, _ in db.execute(SEARCH, (mode, q, version, cid, limit, offset, privileged))]
 
 
 def main():
@@ -64,6 +64,18 @@ def main():
         assert paths(db, "subpages", "hardware/video") == []
         assert paths(db, "subpages", "Hardware/Video", limit=2, offset=2) == [problemi,extra]
         print("PASS: recursive strict paths, missing parent, separator, literal underscore, stable pagination")
+        db.execute("UPDATE pages SET is_hidden=1 WHERE id=2")
+        assert paths(db, "text", "DRIVER") == [nvidia,problemi]
+        assert paths(db, "text", "DRIVER", privileged=True) == [amd,nvidia,problemi]
+        assert paths(db, "text", "driver", "24.04", hw) == []
+        assert paths(db, q="radeon") == [amd]
+        assert paths(db, "subpages", "Hardware/Video") == [amd,nvidia,problemi,extra,unita]
+        assert paths(db, cid=review) == [amd]
+        assert paths(db, "text", "", cid=review) == [amd]
+        assert paths(db, "text", "driver", limit=1, offset=1) == [problemi]
+        db.execute("UPDATE pages SET is_hidden=0 WHERE id=2")
+        assert paths(db, "text", "DRIVER") == [amd,nvidia,problemi]
+        print("PASS: hidden content excluded before pagination, public title/category/subpage searches unchanged")
         db.commit()
         assert_integrity(db)
 
